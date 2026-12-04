@@ -22,6 +22,7 @@ python3 -m http.server 8765
 | `js/core.js` | Drawing kit (`S`, `icon`, `route`, `head`, `bubble`), `fig`, `stepper`, `token`, SHA-256, the hash router |
 | `js/contents.js` | Building blocks, the 12-sheet table of contents, the cover and the parts bin |
 | `js/chNN-*.js` | One sheet each, loaded on first visit; calls `Book.register({ id, n, title, sections, mount })` |
+| `docs/REVIEW.md` | The review rubric for guarantees and failure modes, and every finding with its fix |
 
 ## Adding a sheet
 
@@ -30,6 +31,9 @@ python3 -m http.server 8765
    `Book.register(...)`. Anchors are plain `#name-part` hashes.
 3. Every block a sheet `opens` gets a plate; every fact gets a source on the sheet; anything not
    published by the company carries a reconstruction tag.
+4. State the sheet's contract (G1 … Gn) and test it: every crash point and failure names the
+   promises it keeps, and the contract derives its *Tested in* lists from them. Review the sheet
+   against the rubric in `docs/REVIEW.md` until a pass finds nothing significant.
 
 ## Conventions
 

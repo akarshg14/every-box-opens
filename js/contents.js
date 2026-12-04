@@ -14,8 +14,10 @@ Book.groups = [
 Book.blocks = [
   ['content-addressing', 'store', 'Content addressing'],
   ['chunking', 'store', 'Chunking and rolling hashes'],
+  ['crash-ordering', 'store', 'Crash-safe ordering: data, then pointer'],
   ['blob-packing', 'store', 'Blob packing and placement'],
-  ['erasure-coding', 'store', 'Replication vs erasure coding'],
+  ['erasure-coding', 'store', 'Replication, erasure coding and durability'],
+  ['verification', 'store', 'Verification and scrubbing'],
   ['wal', 'store', 'Write-ahead logs and checkpoints'],
   ['lsm', 'store', 'LSM trees'],
   ['gc', 'store', 'Garbage collection and compaction'],
@@ -23,12 +25,13 @@ Book.blocks = [
   ['columnar', 'store', 'Columnar files'],
   ['table-log', 'store', 'Table transaction logs'],
   ['journal', 'agree', 'Change journals and cursors'],
-  ['three-way-merge', 'agree', 'Three-way merge and conflicts'],
+  ['three-way-merge', 'agree', 'Three-way merge and reconciliation'],
   ['quorums', 'agree', 'Quorums and leaderless replication'],
   ['gossip', 'agree', 'Membership and failure detection'],
   ['isolation', 'agree', 'Transactions and isolation levels'],
   ['leases', 'agree', 'Leases and TTLs'],
-  ['idempotency', 'agree', 'Idempotency keys and sagas'],
+  ['idempotency', 'agree', 'Idempotent retries'],
+  ['sagas', 'agree', 'Sagas and compensation'],
   ['master-metadata', 'agree', 'A single master, metadata in RAM'],
   ['chain-replication', 'agree', 'Replication pipelines'],
   ['record-append', 'agree', 'Record append semantics'],
@@ -86,9 +89,11 @@ Book.blocks = [
 Book.toc = [
   { id: 'dropbox', n: 1, name: 'Dropbox', ready: true, file: 'js/ch01-dropbox.js',
     q: 'Save a file on one laptop and see it on every other device within seconds, without re-sending bytes the server already has.',
-    opens: ['content-addressing', 'chunking', 'journal', 'push', 'blob-packing', 'erasure-coding', 'three-way-merge'], reuses: [],
-    at: { 'content-addressing': 'dropbox-blocks', chunking: 'dropbox-blocks', journal: 'dropbox-journal', push: 'dropbox-push',
-      'blob-packing': 'dropbox-store', 'erasure-coding': 'dropbox-parity', 'three-way-merge': 'dropbox-trees' } },
+    opens: ['content-addressing', 'chunking', 'crash-ordering', 'idempotency', 'journal', 'push', 'blob-packing', 'erasure-coding',
+      'verification', 'three-way-merge'], reuses: [],
+    at: { 'content-addressing': 'dropbox-blocks', chunking: 'dropbox-blocks', 'crash-ordering': 'dropbox-plug', idempotency: 'dropbox-commit',
+      journal: 'dropbox-journal', push: 'dropbox-push', 'blob-packing': 'dropbox-store', 'erasure-coding': 'dropbox-parity',
+      verification: 'dropbox-proof', 'three-way-merge': 'dropbox-trees' } },
   { id: 'crawler', n: 2, name: 'Web crawler',
     q: 'Fetch billions of pages without fetching any page twice or hammering any one site.',
     opens: ['frontier', 'bloom', 'partitioning', 'dns-cache', 'simhash', 'backpressure'], reuses: ['content-addressing', 'blob-packing'] },
@@ -98,7 +103,7 @@ Book.toc = [
   { id: 'youtube', n: 4, name: 'YouTube',
     q: 'Take in hundreds of hours of video every minute and start any of it playing at once, on any connection.',
     opens: ['resumable-upload', 'work-queue', 'dag', 'abr', 'cdn', 'caching', 'sketches', 'sql-sharding'],
-    reuses: ['chunking', 'blob-packing', 'partitioning'] },
+    reuses: ['chunking', 'blob-packing', 'partitioning', 'idempotency'] },
   { id: 'netflix', n: 5, name: 'Netflix',
     q: "Stream to hundreds of millions of screens at peak hour, mostly from Netflix's own boxes inside internet providers.",
     opens: ['control-data-plane', 'edge-fill', 'load-balancing', 'resilience', 'quorums', 'lsm'],
@@ -108,20 +113,22 @@ Book.toc = [
     opens: ['geo-index', 'gossip', 'log', 'stream', 'matching', 'workflow'], reuses: ['partitioning', 'push', 'caching'] },
   { id: 'ticketmaster', n: 7, name: 'Ticketmaster',
     q: 'Sell 50,000 seats to millions of people who all click in the same second, and never sell a seat twice.',
-    opens: ['isolation', 'leases', 'waiting-room', 'rate-limit', 'idempotency'], reuses: ['caching', 'work-queue', 'backpressure', 'push'] },
+    opens: ['isolation', 'leases', 'waiting-room', 'rate-limit', 'sagas'], reuses: ['caching', 'work-queue', 'backpressure', 'push', 'idempotency'] },
   { id: 'gfs', n: 8, name: 'Google File System',
     q: 'Keep petabytes safe on thousands of cheap disks that fail every day, while hundreds of clients append to the same files.',
-    opens: ['master-metadata', 'wal', 'chain-replication', 'record-append', 'gc'], reuses: ['leases', 'blob-packing', 'gossip'] },
+    opens: ['master-metadata', 'wal', 'chain-replication', 'record-append', 'gc'],
+    reuses: ['leases', 'blob-packing', 'gossip', 'crash-ordering', 'erasure-coding', 'verification'] },
   { id: 'spanner', n: 9, name: 'Spanner',
     q: 'Run SQL transactions across continents and still read a consistent snapshot of the whole database at any moment.',
     opens: ['consensus', 'clocks', 'mvcc', 'two-phase-commit', 'consistency-models'], reuses: ['wal', 'leases', 'partitioning', 'isolation'] },
   { id: 'aws', n: 10, name: 'AWS: S3, DynamoDB, EC2',
     q: 'Run storage and compute for millions of customers so that no single failure, and no single customer, can take down the rest.',
     opens: ['cells', 'shuffle-sharding', 'static-stability', 'isolation-vm'],
-    reuses: ['erasure-coding', 'quorums', 'consensus', 'rate-limit', 'control-data-plane', 'partitioning', 'gossip'] },
+    reuses: ['erasure-coding', 'quorums', 'consensus', 'rate-limit', 'control-data-plane', 'partitioning', 'gossip', 'verification', 'idempotency'] },
   { id: 'databricks', n: 11, name: 'Databricks',
     q: 'Query petabytes of files in object storage as if they were database tables, with transactions.',
-    opens: ['mapreduce', 'spark-dag', 'columnar', 'table-log', 'vectorized'], reuses: ['dag', 'wal', 'mvcc', 'blob-packing', 'partitioning'] },
+    opens: ['mapreduce', 'spark-dag', 'columnar', 'table-log', 'vectorized'],
+    reuses: ['dag', 'wal', 'mvcc', 'blob-packing', 'partitioning', 'crash-ordering', 'idempotency'] },
   { id: 'inference', n: 12, name: 'LLM inference at Claude scale',
     q: 'Serve a frontier model to millions of people: stream tokens fast, keep accelerators busy, and never run out of memory mid-answer.',
     opens: ['prefill-decode', 'kv-cache', 'continuous-batching', 'prefix-cache', 'spec-decoding', 'model-parallel', 'llm-routing'],
@@ -172,7 +179,7 @@ Book.contents = {
       <p class="thesis">System design as a set of drawings. Start from the whole system, then open any box until you could build what is inside it.</p>
       <figure class="legend-fig">
         <div id="cv-legend" role="presentation"></div>
-        <figcaption>Every box on a site plan carries a detail bubble: the top number is the detail, the bottom one the sheet. Detail 6 on sheet 1 opens Dropbox's block store, and inside it you keep opening until you reach bytes on a disk.</figcaption>
+        <figcaption>Every box on a site plan carries a detail bubble: the top number is the detail, the bottom one the sheet. Detail 7 on sheet 1 opens Dropbox's block store, and inside it you keep opening until you reach bytes on a disk.</figcaption>
       </figure>
       <div class="go"><a class="btn primary" href="#dropbox">Start with sheet 1: Dropbox</a><a class="btn" href="#contents-parts">See the parts bin</a></div>
     </div>
@@ -193,12 +200,13 @@ Book.contents = {
 <section class="band" id="contents-how" style="border-top:1px solid var(--rule)">
   <div class="wrap">
     <h2>How each sheet is drawn</h2>
-    <p class="lede">Every chapter has the same five parts, so you always know where you are.</p>
+    <p class="lede">Every chapter has the same six parts, so you always know where you are.</p>
     <div class="how" style="margin-top:22px">
       <div><h3>Site plan</h3><p>The whole system on one screen, with a request you can step through from start to finish.</p></div>
+      <div><h3>The contract</h3><p>What the system promises its users, and for each promise the boxes that keep it, what it assumes and how a breach is caught.</p></div>
       <div><h3>Numbers</h3><p>The arithmetic that decides the design: what each tier is sized by, and how many machines that means.</p></div>
       <div><h3>Details</h3><p>Each box opened: its data structures, messages and rules, at the depth you would need to build it.</p></div>
-      <div><h3>Break it</h3><p>Pull out a disk, a server or the network and watch which rule keeps the data safe.</p></div>
+      <div><h3>Break it</h3><p>Cut the power at every step of a write, then break one part at a time, and see which rule keeps each promise.</p></div>
       <div><h3>Parts bin</h3><p>The building blocks you now own, what the real system adds, and the sources behind every fact.</p></div>
     </div>
     <p style="margin-top:26px;max-width:72ch">Facts come from published papers, engineering blogs and public documentation, cited at the end of each sheet. Where a company has not published a detail, the plate carries a <span class="tag rec" style="margin:0">Reconstruction</span> tag: a design that works, not a claim about theirs.</p>
@@ -245,7 +253,7 @@ Book.contents = {
         o += S.rect(lx + 8 + i * cw, ly + 10, cw - 4, Math.max(16, lh - 20), { rx: 2, class: i === 2 ? 'bx on' : 'bx f' });
       }
       o += S.text(lx + 8 + 2 * cw + (cw - 4) / 2, ly + 10 + Math.max(16, lh - 20) / 2 + 5, 'h3', { class: 't-m', 'text-anchor': 'middle' });
-      o += bubble(bubX, bubY, '6', '1', 'dropbox-store', 17);
+      o += bubble(bubX, bubY, '7', '1', 'dropbox-store', 17);
       s.innerHTML = o;
     }, { height: w => w < 460 ? 290 : 190, label: 'A block store box with a detail bubble, opened into a zone, a cell, a disk and the blocks on it.' });
   },

@@ -163,6 +163,11 @@ const icon = {
     S.path(`M${r1(x + 0.28 * s)} ${r1(y - 0.3 * s)}A${r1(0.36 * s)} ${r1(0.36 * s)} 0 0 1 ${r1(x + 0.28 * s)} ${r1(y + 0.3 * s)}`, { class: c }),
   file: (x, y, s, c = 'ic') =>
     S.path(`M${r1(x - 0.3 * s)} ${r1(y - 0.42 * s)}H${r1(x + 0.12 * s)}L${r1(x + 0.3 * s)} ${r1(y - 0.24 * s)}V${r1(y + 0.42 * s)}H${r1(x - 0.3 * s)}Z`, { class: c }),
+  trash: (x, y, s, c = 'ic') =>
+    S.line(x - 0.4 * s, y - 0.28 * s, x + 0.4 * s, y - 0.28 * s, { class: c }) +
+    S.path(`M${r1(x - 0.12 * s)} ${r1(y - 0.28 * s)}V${r1(y - 0.42 * s)}H${r1(x + 0.12 * s)}V${r1(y - 0.28 * s)}`, { class: c }) +
+    S.path(`M${r1(x - 0.3 * s)} ${r1(y - 0.28 * s)}L${r1(x - 0.23 * s)} ${r1(y + 0.42 * s)}H${r1(x + 0.23 * s)}L${r1(x + 0.3 * s)} ${r1(y - 0.28 * s)}`, { class: c }) +
+    S.line(x, y - 0.14 * s, x, y + 0.28 * s, { class: c }),
 };
 
 /* ---------- text width (falls back to an estimate until fonts load) ---------- */

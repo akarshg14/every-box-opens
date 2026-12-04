@@ -7,9 +7,270 @@ const { S, esc, fig, stepper, token, bubble, route, icon, tw, fmt, bytes, short,
 /* ===================================================================== markup */
 const SAMPLE = 'Notes from Tuesday. The upload path hashes every block before it talks to the server, so the server can say which blocks it already has. A save that changes one paragraph should send one or two blocks, not the whole file. We measured a 40 MB slide deck: after a one-word edit near the start, fixed blocks re-sent everything after the edit, while content-defined blocks re-sent a single block. Next week we test photos, which change completely when edited, and logs, which only ever grow at the end.';
 
-const plateHead = (n, id, title, lede, tag) => `
+/* ===================================================================== the contract */
+// What the system promises its users. The contract plate shows which boxes keep each promise,
+// every plate says which promises it keeps, and the two failure plates test them.
+const PROM = [
+  { name: 'Saved means safe',
+    line: 'Once Dropbox says a save is done, its bytes survive failed disks, failed machines and a whole zone going dark.',
+    kept: [['Bytes reach every node of a volume before the index row', 'dropbox-store'], ['Parity, and repair before a second failure', 'dropbox-parity'],
+      ['A second zone, copied within a second', 'dropbox-store'], ['A commit is acknowledged once a replica has it', 'dropbox-journal'],
+      ['Checkers that re-read what was written', 'dropbox-proof']],
+    holds: 'Fewer fragments of a volume fail than it has parity before repair ends; failures are independent; and no zone is destroyed in the second before its new blocks reach the other.',
+    not: 'Files you delete yourself. Redundancy cannot stop a bug that writes bad bytes into every copy; only checkers catch that.',
+    caught: 'Checksums on every read, a scrubber that re-reads every disk, and read-backs of a sample of new blocks.',
+    o: { on: ['BS', 'ST'], hot: [['A', 'BS'], ['BS', 'ST']], pill: { at: 'ST', t: 'parity, 2 zones, checkers' } } },
+  { name: 'Never half a file',
+    line: 'Every device sees either the old version or the whole new one, never a mix of the two.',
+    kept: [['Blocks first, names second', 'dropbox-commit'], ['One transaction per commit', 'dropbox-journal'],
+      ['A block is indexed only if its bytes match its hash', 'dropbox-store'], ['Download to a temporary file, flush it, then rename', 'dropbox-trees']],
+    holds: 'Clients keep the order (upload, then commit; flush, then rename) and commit only a file that held still while it was read.',
+    not: 'A folder of files saved together. Each file is atomic; another device may see some of the new files before the rest.',
+    caught: 'The commit itself: the server refuses a block list that names a block it does not have.',
+    o: { on: ['A', 'M', 'B'], hot: [['A', 'BS'], ['A', 'M']], pill: { at: 'M', t: 'blocks first, then names' } } },
+  { name: 'No silent overwrite',
+    line: 'Two edits to the same file never erase each other; the later one is kept as a conflicted copy.',
+    kept: [['A commit names the revision it started from', 'dropbox-commit'], ['A retry carries its request id', 'dropbox-commit'],
+      ['The three-tree merge', 'dropbox-trees'], ['A download replaces a file only if it still matches Synced', 'dropbox-trees']],
+    holds: 'Revisions come from the server’s counter, never from device clocks.',
+    not: 'A merge of the two edits. A person reconciles the conflicted copy.',
+    caught: 'The revision check inside the commit transaction.',
+    o: { on: ['A', 'B', 'M'], hot: [['A', 'M'], ['B', 'M']], pill: { at: 'M', t: 'parent rev must match' } } },
+  { name: 'Every change arrives',
+    line: 'Every device eventually sees every committed change, in commit order within each namespace.',
+    kept: [['A numbered journal per namespace, a cursor per device', 'dropbox-journal'], ['Notifications as hints, bounded by a timeout', 'dropbox-push'],
+      ['Apply first, then save the cursor', 'dropbox-journal']],
+    holds: 'A device comes back before its cursor expires, and failover never loses an acknowledged commit.',
+    not: 'Order across namespaces: moving a file between a shared folder and your own is two changes, which can arrive either way round. And “eventually” can mean one long-poll timeout.',
+    caught: 'Every long-poll compares the device’s cursor with the journal head: when it arrives, and again before it answers “no changes”.',
+    o: { on: ['M', 'N', 'B'], hot: [['M', 'N'], ['N', 'B'], ['B', 'M']], pill: { at: 'B', t: 'cursor, then catch up' } } },
+  { name: 'Right bytes',
+    line: 'What you read back is exactly what was written, bit for bit.',
+    kept: [['A block’s name is its SHA-256', 'dropbox-blocks'], ['Rehashed on upload, on every read and by the receiving device', 'dropbox-store']],
+    holds: 'No two different blocks share a SHA-256. The odds that any two ever do are below 10⁻⁴⁰.',
+    not: 'A file that was already corrupt on your disk. Dropbox faithfully syncs whatever you saved.',
+    caught: 'Hash and checksum checks at every hop, and a scrubber for data nobody reads.',
+    o: { on: ['A', 'BS', 'ST', 'B'], hot: [['A', 'BS'], ['BS', 'ST'], ['BS', 'B']], pill: { at: 'BS', t: 'hash checked at every hop' } } },
+  { name: 'Work goes on offline',
+    line: 'Your files stay readable and editable without a network, and your changes sync when it returns.',
+    kept: [['Files live on local disk; sync runs behind them', 'dropbox-trees'], ['The Synced tree remembers what is pending, across restarts', 'dropbox-trees']],
+    holds: 'The local disk works.',
+    not: 'Seeing other people’s edits while you are offline. Two offline edits to one file become a conflicted copy (G3).',
+    caught: 'On reconnect, the planner compares the three trees.',
+    o: { on: ['A', 'B'], deadEdges: [['A', 'M'], ['A', 'BS'], ['N', 'B'], ['B', 'M'], ['BS', 'B']], pill: { at: 'A', t: 'works from local disk' } } },
+  { name: 'Nothing deleted by accident',
+    line: 'Space is reclaimed only from blocks no version uses, and only after checks; deleted files can be restored for a while.',
+    kept: [['Old revisions stay in the journal and keep their blocks', 'dropbox-journal'], ['The collector marks, waits a day, then rechecks', 'dropbox-commit'],
+      ['Deleted extents go to trash and are inspected', 'dropbox-proof']],
+    holds: 'The collector sees every journal, and no commit takes longer than the day between mark and delete. Both are enforced: a partial scan deletes nothing, and a stale check starts over.',
+    not: 'A delete you make on purpose: it syncs to every device. Version history is the undo, for a period that depends on the plan.',
+    caught: 'The Extent Referee and the Trash Inspector check every deletion before its disk space is reused.',
+    o: { on: ['M', 'ST'], hot: [['M', 'ST']], pill: { at: 'ST', t: 'trash, then two checks' } } },
+];
+const PLATE_N = { 'dropbox-contract': 1, 'dropbox-numbers': 2, 'dropbox-blocks': 3, 'dropbox-commit': 4, 'dropbox-journal': 5,
+  'dropbox-push': 6, 'dropbox-store': 7, 'dropbox-parity': 8, 'dropbox-proof': 9, 'dropbox-trees': 10, 'dropbox-plug': 11,
+  'dropbox-break': 12, 'dropbox-summary': 13 };
+const gchip = g => `<a class="gk" href="#dropbox-contract-g${g}"><b>G${g}</b>${PROM[g - 1].name}</a>`;
+// where each promise is tested: every crash point and failure that names it, so the two lists cannot drift apart
+const testsOf = g => [...CRASH.flatMap((c, i) => c.keeps.includes(g) ? ['plug-' + (i + 1)] : []),
+  ...FAILS.flatMap(f => f.k.includes(g) ? ['break-' + f.id] : [])];
+
+/* ===================================================================== failure data */
+// Plate 11 cuts the power at nine moments of one save; plate 12 breaks one part at a time.
+// Both are defined before the markup because the markup carries an anchor for each.
+const PL_COLS = [['A', 'Laptop A', 'laptop'], ['S', 'Block store', 'disks'], ['J', 'Journal, ns 7', 'db'], ['B', 'Laptop B', 'laptop']];
+const PL_BASE = {
+  A: [['Local', 'r42'], ['Synced', 'r41'], ['To do', 'upload']],
+  S: [['h1, h2', 'stored'], ['h3', '—'], ['h3 indexed', 'no']],
+  J: [['1041', 'rev 41'], ['1042', '—'], ['Primary', 'up']],
+  B: [['File', 'r41'], ['Temp', '—'], ['Cursor', '1041']],
+};
+const PL_DONE = {
+  A: [['Local', 'r42'], ['Synced', 'r42'], ['To do', 'nothing']],
+  S: [['h1, h2', 'stored'], ['h3', 'stored'], ['h3 indexed', 'yes']],
+  J: [['1041', 'rev 41'], ['1042', 'rev 42'], ['Primary', 'up']],
+  B: [['File', 'r42'], ['Temp', '—'], ['Cursor', '1042']],
+};
+const PL_SENT = { ...PL_DONE, B: PL_BASE.B };   // Laptop A is done; Laptop B has not caught up yet
+// Each view is [state, patch]; a patch key is "column.row". A value ending in ! is broken, in ? at risk.
+const CRASH = [
+  { s: 'Before the upload', t: 'Laptop A crashes before uploading anything',
+    v: { crash: [PL_BASE, { 'A.To do': 'lost?' }], after: [PL_DONE, {}],
+      broken: [PL_BASE, { 'A.To do': 'nothing!', 'B.File': 'stuck at r41!' }] },
+    left: 'Your edit is on Laptop A’s disk and nowhere else, and whatever the client had planned in memory is gone.',
+    rec: 'On restart the planner compares the three trees. Local is r42 and Synced is still r41, so it plans the upload again and runs it to the end.',
+    rule: 'Pending work is the difference between trees kept on disk, never a queue held only in memory.',
+    broken: 'Had the client kept its to-do list only in memory, the restart would find nothing to do. Laptop B would keep rev 41 until you happened to edit the file again.',
+    keeps: [6] },
+  { s: 'Mid-upload', t: 'The Wi-Fi drops halfway through uploading h3',
+    v: { crash: [PL_BASE, { 'S.h3': 'partial?', 'A.To do': 'retry put' }], after: [PL_DONE, {}],
+      broken: [PL_DONE, { 'S.h3': 'truncated!', 'S.h3 indexed': 'yes!', 'B.File': 'r42 unreadable!' }] },
+    left: 'The block service holds part of h3. It was never indexed, so as far as the rest of the system knows, h3 does not exist.',
+    rec: 'The partial upload is thrown away. Laptop A puts h3 again, and the block service indexes it only once the bytes hash to h3.',
+    rule: 'A block is indexed only after its bytes hash to its name.',
+    broken: 'Had the service indexed whatever arrived, the commit would succeed against a truncated h3. Every device would download bytes that fail its own hash check: rev 42 would exist, and nobody could open it.',
+    keeps: [5, 2] },
+  { s: 'Before the commit', t: 'Laptop A crashes after h3 is stored, before it commits',
+    v: { crash: [PL_BASE, { 'S.h3': 'orphan?', 'S.h3 indexed': 'yes' }], after: [PL_DONE, {}],
+      broken: [PL_BASE, { 'A.Synced': 'r42', 'A.To do': 'nothing!', 'J.1042': 'rev 42!', 'S.h3': 'missing!', 'B.File': 'can’t fetch h3!', 'B.Cursor': '1042' }] },
+    left: 'h3 is stored and indexed, but no journal entry names it yet. No device can see rev 42, so nothing is half-visible.',
+    rec: 'On restart the planner still sees Local r42 against Synced r41 and runs the upload again: the server already has h3, and the commit lands. Had Laptop A never come back, the collector would delete the orphan days later.',
+    rule: 'Blocks first, names second.',
+    broken: 'Had Laptop A committed first, entry 1042 would name a block that was never stored. Laptop B would fail to fetch h3, and Laptop A, believing itself synced, would never upload it.',
+    keeps: [2, 7] },
+  { s: 'Primary dies', t: 'The metadata primary dies just after acknowledging 1042',
+    v: { crash: [PL_SENT, { 'J.1042': 'rev 42?', 'J.Primary': 'down?' }], after: [PL_DONE, { 'J.Primary': 'promoted' }],
+      broken: [PL_SENT, { 'J.1042': 'another edit!', 'J.Primary': 'promoted', 'A.Local': 'r41!', 'A.Synced': 'r41!', 'B.Cursor': '1042', 'B.File': 'never r42!' }] },
+    left: 'Laptop A has its “ok” and has marked rev 42 synced. Everything now depends on 1042 surviving the primary.',
+    rec: 'The commit was acknowledged only after a replica had it, and failover promotes the replica furthest ahead, so the new primary holds 1042. The old primary was fenced off first, so it can never accept another write.',
+    rule: 'Acknowledge a commit only once a replica has it; fence the old primary, then promote the replica furthest ahead.',
+    broken: 'Had the primary acknowledged before replicating, the new primary would never have heard of 1042 and would give that number to the next commit. Laptop A would then see rev 41 on the server and download it over your edit: an acknowledged save, gone everywhere.',
+    keeps: [1, 4] },
+  { s: '“ok” lost', t: 'The commit lands, but its “ok” never reaches Laptop A',
+    v: { crash: [PL_SENT, { 'A.Synced': 'r41', 'A.To do': 'commit?' }], after: [PL_DONE, {}],
+      broken: [PL_SENT, { 'A.Synced': 'r41', 'A.Local': 'r42 + copy!', 'A.To do': 'upload copy!' }] },
+    left: 'Entry 1042 is in the journal, but Laptop A cannot tell a lost request from a lost answer.',
+    rec: 'Laptop A sends the same commit again, with the same request id. The server finds that id already done and returns the first answer, “ok, rev 42”. Had the id expired first, crash point 6’s same-bytes rule would still recognise the edit as its own.',
+    rule: 'Every commit carries a request id, and a repeated id gets the first answer.',
+    broken: 'Without the request id, the retry still says it started from rev 41, but the latest is now rev 42: your own edit, though the server cannot tell. The retry is refused as a conflict, and you get a conflicted copy of your own file.',
+    keeps: [3] },
+  { s: 'Before marking synced', t: 'Laptop A crashes after the “ok”, before it updates Synced',
+    v: { crash: [PL_SENT, { 'A.Synced': 'r41?', 'A.To do': 'lost?' }], after: [PL_DONE, {}],
+      broken: [PL_SENT, { 'A.Synced': 'r41', 'A.Local': 'r42 + copy!', 'A.To do': 'upload copy!' }] },
+    left: 'The server has rev 42 and so does Laptop A’s disk, but Laptop A’s Synced tree still says r41.',
+    rec: 'On restart the planner sees Local and Remote both changed from r41, to the same bytes. The rule for that case is “mark synced”, and nothing crosses the network.',
+    rule: 'Compare content, not just revision numbers: two sides that changed to the same bytes agree.',
+    broken: 'A planner that compared only revisions would see two different changes to one file. It would make a conflicted copy, exactly as if someone else had edited it.',
+    keeps: [3] },
+  { s: 'Wake-up lost', t: 'The notification to Laptop B is lost',
+    v: { crash: [PL_SENT, { 'B.Cursor': '1041?' }], after: [PL_DONE, {}],
+      broken: [PL_SENT, { 'B.Cursor': 'stuck at 1041!', 'B.File': 'r41!' }] },
+    left: 'Entry 1042 is committed, but the publish that should wake Laptop B never reached its notification server. That server still believes the head is 1041, so B’s long-poll waits.',
+    rec: 'The long-poll times out within minutes. Before answering “no changes”, the server reads the real head from the metadata service, finds 1042 and answers “changes” instead, so B catches up. A reply lost on the last hop is simpler: B’s connection breaks, and the server it reconnects to checks the same way.',
+    rule: 'A hint can be lost, so every wait ends in a check against the journal itself.',
+    broken: 'Had the server answered timeouts from the heads it happened to hear, it would say “no changes” every few minutes, forever. Laptop B would sit at 1041 until the next change in the namespace, however long that took.',
+    keeps: [4] },
+  { s: 'Mid-download', t: 'Laptop B crashes halfway through writing the file',
+    v: { crash: [PL_SENT, { 'B.Temp': 'half r42?' }], after: [PL_DONE, { 'B.Temp': 'deleted' }],
+      broken: [PL_SENT, { 'B.File': 'mix 41/42!', 'B.Cursor': '1043', 'J.1043': 'the mix!', 'A.Local': 'the mix!', 'A.Synced': 'the mix!' }] },
+    left: 'Half of r42 sits in a temporary file. report.pdf itself is still a complete r41, and Synced still says r41.',
+    rec: 'On restart the client deletes the temporary file. Remote is r42 and Synced is r41, so the planner downloads again. Only a complete, hash-checked file is flushed to disk and renamed into place, and only then does Synced move.',
+    rule: 'Write to a temporary file, flush it to disk, rename it into place, and only then advance Synced.',
+    broken: 'Had B written straight into report.pdf and advanced Synced first, the restart would find a file that differs from Synced and nothing new on the server. The planner would upload the half-written file as your edit, and every device would download it. Renaming before the bytes are flushed is the same bug in disguise: after a power cut, some file systems keep the rename but not the data.',
+    keeps: [2] },
+  { s: 'Before saving the cursor', t: 'Laptop B crashes after applying 1042, before saving its cursor',
+    v: { crash: [PL_DONE, { 'B.Cursor': '1041?' }], after: [PL_DONE, {}],
+      broken: [PL_SENT, { 'B.Cursor': '1042!', 'B.File': 'r41!' }] },
+    left: 'report.pdf is already r42 on disk, but the saved cursor still says 1041.',
+    rec: 'On restart B reads from 1041 again and gets 1042 a second time. Applying it again changes nothing, because the file already matches; then the cursor moves to 1042.',
+    rule: 'Apply first, then save the cursor; applying an entry twice must be harmless.',
+    broken: 'Had B saved the cursor first and crashed before downloading, it would restart at 1042, ask only for later entries, and never fetch rev 42.',
+    keeps: [4] },
+];
+
+const FAIL_GROUPS = [['dev', 'Devices and networks'], ['srv', 'Servers'], ['disk', 'Disks and zones'], ['race', 'Races, bugs and people']];
+const FAILS = [
+  { id: 'wifi', g: 'dev', s: 'Wi-Fi drops', t: 'Wi-Fi drops halfway through an upload',
+    o: { deadEdges: [['A', 'BS']], on: ['A'], pill: { at: 'A', t: '2 of 3 blocks stored' } },
+    w: 'Blocks that arrived are kept under their hashes; a partial block is never indexed, and no commit was sent, so no device sees anything. On reconnect the client commits again, and the “need” list names only what is still missing.',
+    d: 'Laptop A: its put times out.',
+    r: 'Blocks first, names second; a put by hash is idempotent.', k: [2, 6] },
+  { id: 'crash', g: 'dev', s: 'Crash mid-download', t: 'Laptop B crashes while writing the file',
+    o: { dead: ['B'], hot: [['BS', 'B']], pill: { at: 'B', t: 'Synced not advanced' } },
+    w: 'The download was going to a temporary file, and Synced had not moved. On restart Remote still differs from Synced, so the planner simply downloads again.',
+    d: 'Laptop B itself, on restart: its trees disagree.',
+    r: 'Write to a temporary file, flush it, rename it into place, then advance Synced.', k: [2] },
+  { id: 'offline', g: 'dev', s: 'Offline for months', t: 'A phone stays offline for three months',
+    o: { on: ['B'], hot: [['B', 'M']], pill: { at: 'B', t: 'cursor too old: reset' } },
+    w: 'While it was away, the journal dropped old deletion records, so replaying from its cursor could miss a delete. The server answers <code>reset</code>; the phone lists the current state as its Remote tree and starts a fresh cursor at the head. Its Synced tree still tells a file deleted there from one created here, so the merge loses nothing.',
+    d: 'The metadata service, on the phone’s first read.',
+    r: 'An expired cursor gets an explicit reset, never a silent gap.', k: [4, 6] },
+  { id: 'notify', g: 'srv', s: 'Notification server dies', t: 'A notification server dies',
+    o: { dead: ['N'], deadEdges: [['N', 'B'], ['M', 'N']], hot: [['B', 'M']], pill: { at: 'B', t: 'reconnect, check cursor' } },
+    w: 'Every long-poll it held drops. Each device reconnects to another server, which compares the device’s cursor with the journal head, so a change made during the outage is noticed at once.',
+    d: 'The devices: their connections break.',
+    r: 'A notification is a hint; the cursor and the journal are the truth.', k: [4] },
+  { id: 'storm', g: 'srv', s: 'Reconnect storm', t: 'A million devices reconnect at once',
+    o: { on: ['N'], hot: [['B', 'N']], pill: { at: 'N', t: 'backoff: 60' } },
+    w: 'When a server comes back, or a network outage ends, every device it served reconnects in the same second. Clients wait a random delay before retrying, and a long-poll reply can carry a <code>backoff</code> telling the device how long to wait.',
+    d: 'The notification servers: connection rate and load.',
+    r: 'Spread retries with random delay, and let the server ask for backoff.', k: [4] },
+  { id: 'failover', g: 'srv', s: 'Metadata primary fails', t: 'A metadata shard’s primary fails',
+    o: { dead: ['M'], deadEdges: [['A', 'M'], ['B', 'M']], on: ['A'], pill: { at: 'M', t: 'promote replica, fence old' } },
+    w: 'Commits to that shard’s namespaces fail for seconds until a replica is promoted; other shards never notice. Every acknowledged commit is on at least one replica, and the one furthest ahead is promoted; the old primary is fenced off first, so it can never accept another write.',
+    d: 'Health checks on the primary; clients see errors and retry.',
+    r: 'Acknowledge only once a replica has it; fence, then promote the replica furthest ahead.', k: [1, 4] },
+  { id: 'alone', g: 'srv', s: 'Replicas unreachable', t: 'No replica can confirm a commit',
+    o: { on: ['M'], hot: [['A', 'M']], pill: { at: 'M', t: 'no replica: refuse commits' } },
+    w: 'A network fault leaves a shard’s primary running but cut off from its replicas. Committing alone would put each “ok” on one machine, for the next failover to erase, so the shard refuses commits until a replica is back; devices keep working from local disk and retry. MySQL’s semi-synchronous replication does the opposite by default: after a timeout it falls back to asynchronous replication and keeps saying “ok”.',
+    d: 'Commit errors on one shard, and an alarm when its replicas stop confirming.',
+    r: 'When a promise cannot be kept, refuse the work; never weaken the promise quietly.', k: [1, 4] },
+  { id: 'disk', g: 'disk', s: 'A disk dies', t: 'A disk in the block store dies',
+    o: { on: ['ST'], hot: [['BS', 'ST']], pill: { at: 'ST', t: 'read another copy' } },
+    w: 'Reads of its blocks go to another copy, or are decoded from surviving fragments. The cell’s master rebuilds every lost fragment elsewhere, most exposed volumes first, reading from many disks at once.',
+    d: 'The storage node’s health checks, and the cell’s master, which also alarms when repairs fall behind.',
+    r: 'Spare redundancy in every volume, restored before a second failure lands.', k: [1] },
+  { id: 'rack', g: 'disk', s: 'A rack loses power', t: 'A whole rack loses power',
+    o: { on: ['ST'], hot: [['BS', 'ST']], pill: { at: 'ST', t: 'one fragment per rack' } },
+    w: 'Dozens of disks vanish at once: a correlated failure, outside the independent-failure arithmetic. Because no volume keeps two fragments in one rack, each loses at most one, and repair proceeds as for single disks.',
+    d: 'The cell’s master: many nodes stop at once.',
+    r: 'Put each fragment of a volume in a different failure domain.', k: [1] },
+  { id: 'zone', g: 'disk', s: 'A zone goes dark', t: 'A whole zone goes dark',
+    o: { on: ['ST'], hot: [['BS', 'ST']], pill: { at: 'ST', t: 'the other zone serves' } },
+    w: 'Every block also lives in the other zone, so reads and new writes move there. Blocks put in the last second may not have crossed yet; Dropbox counts that window in its durability model.',
+    d: 'Zone health checks and traffic management.',
+    r: 'Two zones, the second copied within about a second.', k: [1] },
+  { id: 'lag', g: 'disk', s: 'Cross-zone copy lags', t: 'The copy to the other zone falls behind',
+    o: { on: ['ST'], hot: [['BS', 'ST']], pill: { at: 'ST', t: 'cross-zone lag: 40 min' } },
+    w: 'A slow link between zones lets the copy daemon fall behind, so new blocks live in one zone for minutes instead of a second. Nothing has failed, but the durability model assumed a second: until the backlog drains, losing that zone would lose acknowledged saves.',
+    d: 'An alarm on replication lag, and the Cross-zone Verifier.',
+    r: 'Every bound a promise relies on is measured, with an alarm when it grows.', k: [1] },
+  { id: 'rot', g: 'disk', s: 'Silent bit rot', t: 'A block silently rots on disk',
+    o: { on: ['BS', 'ST'], hot: [['BS', 'ST']], pill: { at: 'BS', t: 'checksum mismatch' } },
+    w: 'The checksum fails when the block is read, or the disk scrubber finds it first. The block is rebuilt from another copy or from parity, and the bad copy is replaced.',
+    d: 'Checksums on every read; the scrubber for blocks nobody reads.',
+    r: 'Verify on every read, and scan what nobody reads.', k: [1, 5] },
+  { id: 'both', g: 'race', s: 'Two edit one file', t: 'Two laptops edit the same file offline',
+    o: { on: ['A', 'B'], hot: [['A', 'M'], ['B', 'M']], pill: { at: 'M', t: 'rev 41 is stale' } },
+    w: 'Whoever commits first gets rev 42. The second commit says it started from rev 41, so it is refused, and that laptop keeps its version as a conflicted copy. Nothing is lost; a person decides.',
+    d: 'The revision check inside the commit.',
+    r: 'Compare-and-swap on the revision, then the three-tree merge.', k: [3] },
+  { id: 'torn', g: 'race', s: 'File changes mid-upload', t: 'An app is still writing the file as it uploads',
+    o: { on: ['A'], hot: [['A', 'BS']], pill: { at: 'A', t: 'file changed: start again' } },
+    w: 'The client reads report.pdf while an app is still saving it, so the blocks it hashed are part old, part new: a version that never existed. Before it commits, the client checks that no change to the file was reported while it read, and that its size and modified time still match. If anything moved, it waits for the file to settle and starts again.',
+    d: 'The client’s before-and-after check of the file.',
+    r: 'Commit only a version that held still while it was read.', k: [2] },
+  { id: 'swap', g: 'race', s: 'Edit during download', t: 'You edit a file just as a download replaces it',
+    o: { on: ['B'], hot: [['BS', 'B']], pill: { at: 'B', t: 'disk ≠ Synced: conflict' } },
+    w: 'Laptop B planned to replace report.pdf with r42, and while the bytes arrived you saved an edit of your own. Just before the rename, the client checks that the file on disk still matches Synced. It does not, so the client keeps your edit and saves r42 beside it as a conflicted copy. Swapping the two files in one call, then checking the one swapped out, closes even the last microsecond.',
+    d: 'Laptop B itself: the file on disk no longer matches Synced.',
+    r: 'A download is a compare-and-swap too: replace a file only if it still matches Synced.', k: [3] },
+  { id: 'gc', g: 'race', s: 'Collector meets upload', t: 'The garbage collector meets a slow upload',
+    o: { on: ['M', 'ST'], hot: [['M', 'ST']], pill: { at: 'ST', t: 'h3 marked, not deleted' } },
+    w: 'Between put and commit, h3 is a block no journal entry names: just what the collector looks for. But the collector only marks it: a put clears the mark, a commit treats a marked block as missing, and a day later h3 is deleted only if it is still marked and still unnamed. Whichever side reaches h3’s index row second sees the first, so the worst case is putting h3 again.',
+    d: 'h3’s index row: the commit sees the mark, or the collector’s recheck sees the commit.',
+    r: 'Delete in two steps a day apart, and make both sides meet at one row.', k: [2, 7] },
+  { id: 'deploy', g: 'race', s: 'A bug writes bad bytes', t: 'A storage release writes bad bytes',
+    o: { on: ['BS', 'ST'], hot: [['BS', 'ST']], pill: { at: 'ST', t: 'read-back check fails' } },
+    w: 'A new release writes some blocks wrongly, into every copy, so redundancy cannot help. The Storage Watcher reads a sample of new blocks back a minute later and catches the mismatch; the release is rolled back, and releasing one zone at a time leaves good copies in the other.',
+    d: 'The Storage Watcher’s read-backs of new blocks.',
+    r: 'Check what was written, with checkers independent of the writer.', k: [1, 5] },
+  { id: 'oops', g: 'race', s: 'An operator slips', t: 'An operator sends the wrong rack to be wiped',
+    o: { on: ['ST'], hot: [['BS', 'ST']], pill: { at: 'ST', t: 'drain first, then wipe' } },
+    w: 'A mistyped rack number marks healthy disks for wiping. The tool refuses: a machine may be wiped only after the cell’s master has drained it, rebuilding each of its fragments elsewhere. And deleted extents wait in trash, so even a delete that gets through can be undone before the space is reused.',
+    d: 'The wiping tool’s own check with the cell’s master.',
+    r: 'People ask and tools check: nothing is destroyed until the system agrees it is redundant.', k: [1, 7] },
+];
+const BR_SUB = { A: 'uploads', B: 'downloads', M: 'commits', BS: 'put, get', N: 'long-polls', ST: 'two zones' };
+const testLabel = t => {
+  const [k, v] = t.split(/-(.+)/);
+  return k === 'plug' ? `Crash ${v}` : (FAILS.find(f => f.id === v) || { s: v }).s;
+};
+
+const plateHead = (n, id, title, lede, tag, keeps) => `
   <header class="plate-h"><span class="bubble" aria-hidden="true"><b>${n}</b><b>1</b></span>
-    <div><h2>${title}</h2><p class="lede">${lede}</p>${tag ? `<span class="tag${tag.rec ? ' rec' : ''}">${tag.t}</span>` : ''}</div></header>`;
+    <div><h2>${title}</h2><p class="lede">${lede}</p>${tag ? `<span class="tag${tag.rec ? ' rec' : ''}">${tag.t}</span>` : ''}${keeps
+      ? `<p class="keeps"><span class="dim">Keeps</span>${keeps.map(gchip).join('')}</p>` : ''}</div></header>`;
 
 const HTML = `
 <section class="bp band" id="dropbox-plan">
@@ -19,10 +280,10 @@ const HTML = `
     <dl class="tblock">
       <div><dt>Sheet</dt><dd>1 of 12</dd></div>
       <div><dt>System</dt><dd>Dropbox file sync</dd></div>
-      <div><dt>Opens</dt><dd>7 building blocks</dd></div>
+      <div><dt>Opens</dt><dd>10 building blocks</dd></div>
       <div><dt>Reuses</dt><dd>None, first sheet</dd></div>
-      <div><dt>Plates</dt><dd>Site plan and 10 details</dd></div>
-      <div><dt>Reading time</dt><dd>About 40 minutes</dd></div>
+      <div><dt>Plates</dt><dd>Site plan and 13 details</dd></div>
+      <div><dt>Reading time</dt><dd>About 60 minutes</dd></div>
     </dl>
     <figure class="s-fig">
       <div id="db-plan"></div>
@@ -32,8 +293,21 @@ const HTML = `
   </div>
 </section>
 
+<section class="plate band" id="dropbox-contract"><div class="wrap">
+  ${plateHead(1, 'contract', 'Seven promises, and the machinery behind each',
+    'Start where an architect starts: with what the system promises its users. Pick a promise to see which boxes keep it, what it assumes and where it stops. Every plate below is tagged with the promises it keeps.',
+    { t: 'Our wording of what Dropbox’s design delivers, not a quote from its terms', rec: true })}
+  <div class="pgrid">
+    <figure>${PROM.map((p, i) => `<span class="anchor" id="dropbox-contract-g${i + 1}"></span>`).join('')}
+      <div id="db-ct"></div>
+      <div class="brcap ctcard" id="db-ct-card" aria-live="polite"></div>
+    </figure>
+    <div class="fails" id="db-ct-list" role="group" aria-label="Promises"></div>
+  </div>
+</div></section>
+
 <section class="plate band" id="dropbox-numbers"><div class="wrap">
-  ${plateHead(1, 'numbers', 'Each tier grows along a different axis',
+  ${plateHead(2, 'numbers', 'Each tier grows along a different axis',
     'Three services sit behind one folder, and each is sized by a different number: the block store by bytes, the metadata service by commits, the notification service by devices waiting for news. Drag the inputs and watch which fleet grows.',
     { t: 'Sample inputs; the 50 PB cell is Dropbox’s own figure', rec: true })}
   <div class="pgrid">
@@ -52,16 +326,17 @@ const HTML = `
 </div></section>
 
 <section class="plate band" id="dropbox-blocks"><div class="wrap">
-  ${plateHead(2, 'blocks', 'A file is a list of block hashes',
+  ${plateHead(3, 'blocks', 'A file is a list of block hashes',
     'Name every block by the SHA-256 of its bytes and three things come free. The same bytes always get the same name. A name cannot point at the wrong bytes. And two copies of a block are visibly one block.',
-    { t: 'From Dropbox’s public API documentation' })}
+    { t: 'From Dropbox’s public API documentation' }, [5])}
   <div class="pgrid">
     <figure><div id="db-hash"></div>
       <figcaption>Dropbox’s public content hash is built exactly like this: blocks of 4,194,304 bytes, SHA-256 of each, then SHA-256 of the 32-byte hashes joined end to end. The 9.7 MB file is the example from Dropbox’s own documentation. A client can check a file against the server without downloading it.</figcaption></figure>
     <aside class="notes">
       <p><b>The commit carries the list, not the file.</b> <code>/report.pdf = [h1, h2, h3]</code> is a few hundred bytes, whatever the file’s size.</p>
       <p><b>Dedup is a set lookup.</b> Before uploading, ask which hashes the server lacks. A second copy of a block, in any file, costs nothing.</p>
-      <p><b>Integrity is free too.</b> The server recomputes the hash of every block it receives and rejects bytes that do not match their name.</p>
+      <p><b>Integrity is checked end to end.</b> The block service rehashes every block it receives, and the receiving device hashes each block again after download: the one check that covers every disk, wire and program in between.</p>
+      <p><b>Could two blocks share a name?</b> The odds that any two blocks Dropbox will ever store share a SHA-256 are below 10⁻⁴⁰, far below the odds of a disk error. That is why a hash can stand in for the bytes.</p>
     </aside>
   </div>
 
@@ -118,9 +393,9 @@ content-defined (Gear hash, FastCDC):
 </div></section>
 
 <section class="plate band" id="dropbox-commit"><div class="wrap">
-  ${plateHead(3, 'commit', 'Upload what the server lacks, then commit the names',
+  ${plateHead(4, 'commit', 'Upload what the server lacks, then commit the names',
     'A save is two conversations: blocks go to the block service and names go to the metadata service. The order between them is the rule that keeps every device from ever seeing half a file.',
-    { t: 'Protocol shape from Dropbox’s API; message names are illustrative', rec: true })}
+    { t: 'Protocol shape from Dropbox’s API; message names, request ids and the collector’s rules are a reconstruction', rec: true }, [2, 3, 7])}
   <div class="pgrid">
     <figure>
       <div class="row seg" role="group" aria-label="Scenario" id="db-seq-scen">
@@ -133,17 +408,37 @@ content-defined (Gear hash, FastCDC):
     </figure>
     <aside class="notes">
       <p><b>Blocks first, names second.</b> A journal entry may only point at blocks that are already stored. No device can ever be told about a name whose bytes do not exist yet.</p>
-      <p><b>A put is idempotent.</b> <code>put(hash, bytes)</code> retried after a timeout stores nothing twice, and the store refuses bytes that do not hash to their name.</p>
       <p><b>A commit is a compare-and-swap.</b> It carries the revision the client started from. If another device committed in between, the server refuses rather than overwrites, and the client keeps its version as a conflicted copy. Dropbox’s public API calls this the <code>update</code> write mode.</p>
+      <p><b>Retries are safe.</b> A put is idempotent: the name is the content, so storing a block twice stores it once. A commit carries a request id, so if its “ok” is lost, the retry gets the first answer instead of a conflict with itself.</p>
+      <p><b>Nothing points at <code>h3</code> until the commit lands,</b> which is exactly what the garbage collector looks for. The race between them is drawn below.</p>
       <p><span class="rl">Redline.</span> Never let a hash alone prove you own the data. If “I have block h” were enough to skip an upload, anyone who learned a hash could claim the file; the 2011 Dropship tool did exactly that. Skip uploads only for blocks the uploader’s own folders already reference. Otherwise take the bytes and let the store deduplicate them quietly.</p>
     </aside>
+  </div>
+  <div class="sub">
+    <h3>The collector and a commit meet at one row</h3>
+    <div class="pgrid">
+      <figure>
+        <div class="row seg" role="group" aria-label="Order of events" id="db-gc-scen">
+          <button type="button" class="btn sm" data-s="mark" aria-pressed="true">Collector marks first</button>
+          <button type="button" class="btn sm" data-s="check" aria-pressed="false">Commit checks first</button>
+          <button type="button" class="btn sm" data-s="once" aria-pressed="false">Delete in one step</button>
+        </div>
+        <div id="db-gc" style="margin-top:12px"></div>
+        <div id="db-gc-steps"></div>
+      </figure>
+      <aside class="notes">
+        <p><b>Delete in two steps, a day apart.</b> The collector marks a block no journal names, waits, checks the journals again, and deletes it only if it is still marked and still unnamed.</p>
+        <p><b>Both sides meet at the block’s index row.</b> A commit treats a marked block as missing, and a put clears the mark, so whichever reaches the row second sees what the first did.</p>
+        <p><span class="rl">Redline.</span> The wait works only if no commit takes longer, so a commit whose check is over a minute old starts over. And a scan that cannot read every journal deletes nothing.</p>
+      </aside>
+    </div>
   </div>
 </div></section>
 
 <section class="plate band" id="dropbox-journal"><div class="wrap">
-  ${plateHead(4, 'journal', 'Every change gets a number, and every device remembers the last number it saw',
+  ${plateHead(5, 'journal', 'Every change gets a number, and every device remembers the last number it saw',
     'The metadata service keeps one journal per namespace: an append-only list of changes, numbered in order. A device’s whole sync state is one cursor per namespace.',
-    { t: 'Cursors and namespaces are public API concepts; the schema is a reconstruction', rec: true })}
+    { t: 'Cursors, namespaces and the reset error are public API concepts; the schema and the replication rules are a reconstruction', rec: true }, [1, 2, 4, 7])}
   <div class="pgrid">
     <figure>
       <div class="row" id="db-j-act" role="group" aria-label="Journal actions">
@@ -158,10 +453,12 @@ content-defined (Gear hash, FastCDC):
       <pre id="db-j-out" style="margin-top:10px"></pre>
     </figure>
     <aside class="notes">
-      <p><b>Catching up is one range scan:</b> entries after my cursor, in order, a page at a time, until <code>has_more</code> is false.</p>
-      <p><b>Collapse before you download.</b> If a file changed five times while you were away, only its last entry matters.</p>
-      <p><b>A new device never replays history.</b> It lists the current state, then starts its cursor at the head of the journal.</p>
-      <p><b>One namespace lives on one database shard,</b> so a commit is a single-shard transaction and its number comes from one counter.</p>
+      <p><b>Catching up is one range scan:</b> entries after my cursor, in order, a page at a time. If a file changed five times while you were away, only its last entry matters.</p>
+      <p><b>Apply, then save the cursor.</b> A crash in between replays an entry, so applying one twice must change nothing. Saved first, a crash would skip the entry forever.</p>
+      <p><b>A new device lists; it never replays.</b> The listing and its starting cursor come from one snapshot, so no change can fall between them.</p>
+      <p><b>Cursors expire.</b> Dropping a replaced entry is harmless, because replay still ends at each file’s latest state. Dropping an old deletion record is not: a cursor from before it gets a <code>reset</code> error, and the device lists and merges again.</p>
+      <p><b>One namespace, one shard, one counter.</b> A commit is a single-shard transaction, so entries are totally ordered within a namespace. Across namespaces there is no order at all.</p>
+      <p><b>No “ok” until a replica has it.</b> With no replica to confirm, the shard refuses commits rather than acknowledge one that only it holds. On failover the old primary is fenced and the replica furthest ahead takes over, so every “ok” survives.</p>
       <p><span class="rl">Redline.</span> One huge shared folder is one hot shard: every member’s commits queue on the same counter.</p>
     </aside>
   </div>
@@ -175,21 +472,42 @@ journal(ns, id, path, rev,
 latest(ns, path) -> id  -- for listings
 namespace(ns, next_id)
 
-commit(ns, path, blocklist, parent_rev):
+done(ns, req_id) -> rev  -- kept a day
+
+commit(ns, path, blocklist,
+       parent_rev, req_id):
+  -- blocks first: every block stored,
+  -- and none marked for collection?
+  missing = block_index.lacks(blocklist)
+  IF missing: return need(missing)
+  checked = now()
   BEGIN
   SELECT next_id FROM namespace
     WHERE ns = ? FOR UPDATE
+  -- a retry whose "ok" was lost
+  IF done(ns, req_id) EXISTS:
+    ROLLBACK; return ok(that rev)
   -- compare-and-swap on the revision
   IF latest(ns, path).rev != parent_rev:
     ROLLBACK; return conflict
   INSERT INTO journal
     VALUES (ns, next_id, path, ...)
   UPSERT latest(ns, path) = next_id
+  INSERT INTO done (ns, req_id, rev)
   UPDATE namespace
     SET next_id = next_id + 1
-  COMMIT
+  -- an old check may have raced the
+  -- collector: start over instead
+  IF now() - checked > 1 min:
+    ROLLBACK; return retry
+  COMMIT  -- ok once a replica has it
 
+-- trim: dropping a replaced entry is
+-- safe; dropping an old delete moves
+-- trim_point past it
 list_changes(ns, cursor, limit):
+  IF cursor < trim_point(ns):
+    return reset  -- list, merge again
   SELECT * FROM journal
    WHERE ns = ? AND id > cursor
    ORDER BY id LIMIT ?</code></pre></div>
@@ -197,9 +515,9 @@ list_changes(ns, cursor, limit):
 </div></section>
 
 <section class="plate band" id="dropbox-push"><div class="wrap">
-  ${plateHead(5, 'push', 'Devices don’t keep asking; they ask once and wait',
+  ${plateHead(6, 'push', 'Devices don’t keep asking; they ask once and wait',
     'Every online device holds one request open on a notification server. The server answers only when a namespace the device watches moves, and the answer is just “something changed”.',
-    { t: 'Long-poll behaviour from Dropbox’s public API' })}
+    { t: 'Long-poll behaviour from Dropbox’s public API; the server internals are a reconstruction' }, [4])}
   <div class="pgrid">
     <figure>
       <div id="db-poll"></div>
@@ -208,8 +526,8 @@ list_changes(ns, cursor, limit):
       <figcaption>Thirty seconds of one device. The change lands at 11.3 s. Polling finds it late and spends requests on nothing. Long-poll holds one request until the change, then opens the next. Server-sent events and WebSockets keep one stream open the whole time.</figcaption>
     </figure>
     <aside class="notes">
-      <p><b>A notification is a hint, not data.</b> The device still reads the journal from its own cursor, so a lost, late or duplicated notification costs a little latency and never a change.</p>
-      <p><b>Check before you wait.</b> When a long-poll arrives, the server first compares the device’s cursor with the journal head. If a change slipped in between the device’s last read and this request, it answers at once.</p>
+      <p><b>A notification is a hint, not data.</b> The device still reads the journal from its own cursor, so a lost, late or duplicated notification costs at most one long-poll timeout, never a change.</p>
+      <p><b>Check before you wait, and again before you say no.</b> A long-poll that arrives behind the journal head is answered at once. One that times out gets a fresh head from the metadata service before the server answers “no changes”, so even a publish lost without trace costs one timeout.</p>
       <p><b>Dropbox’s public API works this way.</b> <code>list_folder/longpoll</code> waits 30 to 480 seconds, adds up to 90 seconds of random jitter to avoid a thundering herd, and may return a <code>backoff</code> telling the client to wait before polling again.</p>
       <p><b>Long-poll is plain HTTP,</b> so it passes through every proxy. WebSockets save one reconnect per event, which matters when events are frequent. “Your folder changed” rarely is.</p>
     </aside>
@@ -232,21 +550,43 @@ list_changes(ns, cursor, limit):
 -> {changes: false}    # timed out
 -> {..., backoff: 60}  # wait 60 s first
 
+# on the device
+loop:
+  r = longpoll(cursor, timeout)
+  if r.backoff: sleep(r.backoff)
+  if r.changes: cursor = catch_up()
+  # timed out: just ask again
+
 # inside a notification server
 watchers: ns -> set of waiting requests
+head: ns -> journal head, read from
+  metadata when ns gets its first
+  watcher, and after any gap in the
+  publish stream
+
+behind(req):
+  any(head[ns] > req.cursor[ns]
+      for ns in req.cursor)
 
 on longpoll(req):
   # check before you wait
-  if any(head[ns] > req.cursor[ns]
-         for ns in req.cursor):
+  if behind(req):
     reply(req, changes=true)
   else:
     for ns in req.cursor:
       watchers[ns].add(req)
 
+on timeout(req):
+  # and again before you say no,
+  # against the real heads this time
+  reload head[ns] for ns in req.cursor
+  reply(req, changes=behind(req))
+
 on published(ns, new_head):
-  # sent by the metadata service
-  head[ns] = new_head
+  # from a tailer that follows the
+  # journal, so a crash after a commit
+  # delays the hint but cannot lose it
+  head[ns] = max(head[ns], new_head)
   for req in watchers.pop(ns, []):
     reply(req, changes=true)
     # and drop req from its other sets</code></pre></div>
@@ -254,9 +594,9 @@ on published(ns, new_head):
 </div></section>
 
 <section class="plate band" id="dropbox-store"><div class="wrap">
-  ${plateHead(6, 'store', 'Billions of blocks, packed into 1 GB buckets',
+  ${plateHead(7, 'store', 'Billions of blocks, packed into 1 GB buckets',
     'Disks are fast at long sequential writes and slow at billions of tiny files. So Magic Pocket, Dropbox’s block store, appends blocks into big buckets, keeps an index from hash to bucket, and moves whole buckets instead of single blocks.',
-    { t: 'Simplified from Dropbox’s 2016 description of Magic Pocket' })}
+    { t: 'Simplified from Dropbox’s 2016 description of Magic Pocket' }, [1, 2, 5])}
   <div class="pgrid">
     <figure>
       <div class="row seg" role="group" aria-label="Path" id="db-st-path">
@@ -269,17 +609,18 @@ on published(ns, new_head):
     <aside class="notes">
       <p><b>Block index:</b> hash → cell, bucket and checksum. Dropbox describes it as a sharded MySQL cluster.</p>
       <p><b>Bucket:</b> about 1 GB of blocks, the unit that gets replicated, moved and repaired. <b>Volume:</b> the set of storage nodes (OSDs) holding one bucket’s copies or fragments. The cell’s replication table maps one to the other.</p>
-      <p><b>Copies first, parity later.</b> New data is written as plain copies: fast, simple, easy to read. When a volume is almost full it is closed and erasure-coded, which cuts the disk overhead (next plate).</p>
-      <p><b>Two zones.</b> Each zone holds every block; a daemon copies each new put to the other zone, normally within a second.</p>
+      <p><b>Copies first, parity later.</b> New data is written as plain copies: fast, simple, easy to read. When a volume is almost full it is closed and erasure-coded, which cuts the disk overhead (next plate). The coded fragments are written and checked before any copy is deleted.</p>
+      <p><b>Two zones.</b> Each zone holds every block; a daemon copies each new put to the other zone within a second, and Dropbox counts that second in its durability model.</p>
+      <p><b>A failed put leaves no pointer.</b> If any node of the volume misses the write, no index row is written; the put is retried on another volume and the stray copies are cleaned up later (our reconstruction).</p>
       <p><span class="rl">Redline.</span> The index row is written only after the bytes are durable on every node of the volume. It is the same rule as the journal: data first, pointer second.</p>
     </aside>
   </div>
 </div></section>
 
 <section class="plate band" id="dropbox-parity"><div class="wrap">
-  ${plateHead(7, 'parity', 'Parity buys the safety of copies for a fraction of the disk',
+  ${plateHead(8, 'parity', 'Parity buys the safety of copies for a fraction of the disk',
     'Three full copies survive two lost disks and cost three times the space. Erasure coding survives as many losses for far less, by storing a little arithmetic about the data instead of whole copies.',
-    null)}
+    null, [1])}
   <div class="pgrid">
     <div>
       <h3 style="margin-bottom:6px">XOR parity: one extra shard survives one loss</h3>
@@ -328,23 +669,81 @@ decode: take any k surviving fragments,
   </div>
 </div></section>
 
+<section class="plate band" id="dropbox-proof"><div class="wrap">
+  ${plateHead(9, 'proof', 'Durability is arithmetic, then paranoia',
+    'How safe is “saved”? Three numbers decide: how many losses a volume survives, how fast a lost fragment is rebuilt, and how often disks die. Then come the failures the arithmetic leaves out.',
+    { t: 'A textbook Markov estimate with sample inputs; Dropbox’s figures and checkers as Dropbox describes them' }, [1, 5, 7])}
+  <div class="pgrid">
+    <figure>
+      <div class="row seg" role="group" aria-label="Scheme" id="db-du-s"></div>
+      <div id="db-du" style="margin-top:12px"></div>
+      <div class="key" id="db-du-key"></div>
+      <div class="sliders">
+        <label class="sl"><span class="sl-top"><span>Disks that fail in a year</span><span class="v" id="db-du-afr-v"></span></span><input type="range" id="db-du-afr" min="0.5" max="8" step="0.1" value="2"></label>
+        <label class="sl"><span class="sl-top"><span>Time to rebuild a lost fragment</span><span class="v" id="db-du-rep-v"></span></span><input type="range" id="db-du-rep" min="0" max="100" step="1" value="48"></label>
+      </div>
+      <div class="kv" id="db-du-out" style="margin-top:16px"></div>
+      <details class="tv"><summary>Table view</summary><div class="scroll"><table class="tbl" id="db-du-tbl"></table></div></details>
+    </figure>
+    <aside class="notes">
+      <p><b>One more parity fragment multiplies the time to loss by thousands:</b> by roughly μ/λ, the number of rebuilds that fit into one disk’s life, discounted because every extra fragment is one more thing that can fail.</p>
+      <p><b>Halve the rebuild time</b> and a volume that survives m losses becomes about 2<sup>m</sup> times safer. That is why repair reads from many disks at once.</p>
+      <p><b>A second zone squares the odds:</b> both zones must lose the same volume within one rebuild. Dropbox’s own model, with worst-case inputs, gives about 27 nines; publicly it claims 12.</p>
+      <p><span class="rl">Redline.</span> All of this assumes that failures are independent and the software is correct. The two figures below defend those assumptions.</p>
+    </aside>
+  </div>
+  <div class="sub">
+    <h3>A rack is one failure, not twenty</h3>
+    <div class="pgrid">
+      <figure>
+        <div class="row seg" role="group" aria-label="Placement" id="db-rk-s">
+          <button type="button" class="btn sm" data-p="spread" aria-pressed="true">Spread: 1 per rack</button>
+          <button type="button" class="btn sm" data-p="packed" aria-pressed="false">Packed: 3 per rack</button>
+        </div>
+        <div id="db-rk" style="margin-top:12px"></div>
+        <div class="row" style="margin-top:10px"><button type="button" class="btn sm primary" id="db-rk-cut">Cut power to rack 2</button></div>
+        <p class="cap" id="db-rk-cap" aria-live="polite" style="margin-top:8px"></p>
+      </figure>
+      <aside class="notes">
+        <p><b>Disks in one rack fail together.</b> They share power and a network switch, so a rack outage is many failures at once, and the arithmetic above stops applying.</p>
+        <p><b>So placement puts each fragment of a volume in a different rack,</b> and repair rebuilds onto racks the volume does not use yet. Two zones are the same idea at the scale of buildings.</p>
+      </aside>
+    </div>
+  </div>
+  <div class="sub">
+    <h3>Checkers test what was written, not what was meant</h3>
+    <div class="pgrid">
+      <figure>
+        <div id="db-ck"></div>
+        <figcaption>One block’s life and the checkers that look at it, as Dropbox describes its Pocket Watch system. Each reads real data back, so each can catch a bug that wrote the wrong bytes into every copy.</figcaption>
+      </figure>
+      <aside class="notes">
+        <blockquote class="pull"><p>“Competent providers don’t lose data because of disk failures, they lose data because of bugs and operator error.”</p><footer>James Cowling, who wrote Dropbox’s Magic Pocket posts, 2025</footer></blockquote>
+        <p><b>Deletes are checked twice.</b> A deleted extent goes to trash first. The Extent Referee checks that the system’s own logs justify the delete; the Trash Inspector checks that the extent holds only blocks that are deleted or safely stored elsewhere.</p>
+      </aside>
+    </div>
+  </div>
+</div></section>
+
 <section class="plate band" id="dropbox-trees"><div class="wrap">
-  ${plateHead(8, 'trees', 'The client keeps three trees and compares two of them with the third',
+  ${plateHead(10, 'trees', 'The client keeps three trees and compares two of them with the third',
     'Dropbox’s sync engine, Nucleus, keeps the Remote tree (the server’s latest state), the Local tree (what is on disk) and the Synced tree: the last state both sides agreed on. The Synced tree is the merge base that says which side changed.',
-    { t: 'Three trees from Dropbox’s engineering blog; the delete rules are a common policy', rec: false })}
+    { t: 'Three trees from Dropbox’s engineering blog; the delete rules, the flush and the download check are common practice', rec: false }, [2, 3, 6])}
   <div class="row seg" role="group" aria-label="Scenario" id="db-t-scen"></div>
   <div class="trees" id="db-t" style="margin-top:14px"></div>
   <div class="pgrid" style="margin-top:16px">
     <div>
       <div class="row"><h3 style="margin-right:auto">The plan</h3>
         <button type="button" class="btn sm" id="db-t-step">Apply next</button>
-        <button type="button" class="btn sm primary" id="db-t-run">Run the plan</button></div>
+        <button type="button" class="btn sm primary" id="db-t-run">Run the plan</button>
+        <button type="button" class="btn sm" id="db-t-crash">Crash and restart</button></div>
       <ol class="plan" id="db-t-plan"></ol>
       <p class="cap" id="db-t-cap" aria-live="polite"></p>
     </div>
     <aside class="notes">
       <p><b>Without the Synced tree, presence is ambiguous.</b> A file on disk but not on the server was either created here or deleted there. With it, the answer is one lookup.</p>
-      <p><b>Advance Synced only after an operation is confirmed.</b> A crash halfway through a download leaves Remote ≠ Synced, and the next pass simply plans the download again.</p>
+      <p><b>Advance Synced only after an operation is confirmed:</b> by the server’s “ok” for an upload, by bytes flushed to disk for a download. Then a crash needs no saved plan: comparing the trees again rebuilds exactly the steps that are left (try <i>Crash and restart</i> mid-run).</p>
+      <p><b>A download is a compare-and-swap too.</b> Just before the rename, the client checks that the file on disk still matches Synced, so an edit you made mid-download becomes a conflict, not a loss.</p>
       <p><b>Order matters.</b> Create a folder before its files; delete files before their folder. Dropbox tests the rule that no file may exist, even for an instant, without its parent.</p>
     </aside>
   </div>
@@ -366,18 +765,39 @@ decode: take any k surviving fragments,
   </div>
 </div></section>
 
-<section class="plate band" id="dropbox-break"><div class="wrap">
-  ${plateHead(9, 'break', 'Break it: every failure lands on a rule',
-    'Pick a failure. The drawing shows what stops and what carries on; the text names the rule that keeps your files safe.', null)}
+<section class="plate band" id="dropbox-plug"><div class="wrap">
+  ${plateHead(11, 'plug', 'Pull the plug at any moment of a save',
+    'One save crosses four machines in a fixed order. Cut the power at any of nine moments and see what is left behind, what recovery does with it, and what would break if the ordering rule were reversed.',
+    { t: 'Crash points and recovery rules are our reconstruction of a sound design', rec: true })}
   <div class="pgrid">
-    <figure><div id="db-br"></div><div class="brcap" id="db-br-cap" aria-live="polite"></div></figure>
+    <figure>${CRASH.map((c, i) => `<span class="anchor" id="dropbox-plug-${i + 1}"></span>`).join('')}
+      <div class="row seg" role="group" aria-label="View" id="db-pl-view">
+        <button type="button" class="btn sm" data-v="crash" aria-pressed="true">At the crash</button>
+        <button type="button" class="btn sm" data-v="after" aria-pressed="false">After recovery</button>
+        <button type="button" class="btn sm" data-v="broken" aria-pressed="false">If the rule were broken</button>
+      </div>
+      <div id="db-pl" style="margin-top:12px"></div>
+      <div class="key" id="db-pl-key"></div>
+      <div class="brcap" id="db-pl-cap" aria-live="polite"></div>
+    </figure>
+    <div class="fails" id="db-pl-list" role="group" aria-label="Crash points"></div>
+  </div>
+</div></section>
+
+<section class="plate band" id="dropbox-break"><div class="wrap">
+  ${plateHead(12, 'break', 'Break a part: every failure lands on a rule',
+    'Pick a failure. The drawing shows what stops and what carries on; the text says how the failure is noticed and which rule keeps your files safe.',
+    { t: 'Pocket Watch, the cross-zone window and the reset error are Dropbox’s; the rest is standard practice', rec: true })}
+  <div class="pgrid">
+    <figure>${FAILS.map(f => `<span class="anchor" id="dropbox-break-${f.id}"></span>`).join('')}
+      <div id="db-br"></div><div class="brcap" id="db-br-cap" aria-live="polite"></div></figure>
     <div class="fails" id="db-br-list" role="group" aria-label="Failures"></div>
   </div>
 </div></section>
 
 <section class="plate band" id="dropbox-summary"><div class="wrap">
-  ${plateHead(10, 'summary', 'What you can build now',
-    'Seven building blocks came out of this sheet. Each one returns, unchanged in spirit, in later systems.', null)}
+  ${plateHead(13, 'summary', 'What you can build now',
+    'Ten building blocks came out of this sheet. Each one returns, unchanged in spirit, in later systems.', null)}
   <div class="cards" id="db-cards"></div>
   <div class="pgrid even" style="margin-top:32px">
     <div>
@@ -388,7 +808,7 @@ decode: take any k surviving fragments,
         <li>Files on demand: placeholders that download only when opened.</li>
         <li>The sync engine, Nucleus, was rewritten in Rust and is tested with randomized simulations that check invariants like “no file without its parent”.</li>
         <li>Magic Pocket replaced Amazon S3 for Dropbox’s storage in 2016, and has since moved to SMR drives and a cheaper cold tier.</li>
-        <li>Durability is checked continuously by a system Dropbox calls Pocket Watch; its model gives about 27 nines.</li>
+        <li>Cold data moves to a cheaper tier, and Pocket Watch’s checkers (plate 9) keep running against every tier, all the time.</li>
       </ul>
     </div>
     <div>
@@ -396,8 +816,11 @@ decode: take any k surviving fragments,
       <ul class="plain src">
         <li><a href="https://www.dropbox.com/developers/reference/content-hash">Content hash</a>, Dropbox API reference</li>
         <li><a href="https://www.dropbox.com/developers/documentation/http/documentation#files-list_folder-longpoll">files/list_folder/longpoll</a>, Dropbox API reference</li>
+        <li><a href="https://www.dropbox.com/developers/documentation/http/documentation#files-list_folder-continue">files/list_folder/continue</a> and its <code>reset</code> error, Dropbox API reference</li>
         <li><a href="https://dropbox.tech/infrastructure/inside-the-magic-pocket">Inside the Magic Pocket</a>, Dropbox tech blog, 2016</li>
         <li><a href="https://dropbox.tech/infrastructure/pocket-watch">Pocket watch: verifying exabytes of data</a>, Dropbox tech blog</li>
+        <li><a href="https://medium.com/@jamesacowling/how-many-nines-is-my-storage-system-7d16e852d56d">How many nines is my storage system?</a>, James Cowling</li>
+        <li><a href="https://simonwillison.net/2025/May/14/james-cowling/">James Cowling on bugs and operator error</a>, quoted by Simon Willison, 2025</li>
         <li><a href="https://dropbox.tech/infrastructure/how-we-optimized-magic-pocket-for-cold-storage">How we optimized Magic Pocket for cold storage</a>, Dropbox tech blog</li>
         <li><a href="https://dropbox.tech/infrastructure/rewriting-the-heart-of-our-sync-engine">Rewriting the heart of our sync engine</a>, Dropbox tech blog, 2020</li>
         <li><a href="https://dropbox.tech/infrastructure/-testing-our-new-sync-engine">Testing sync at Dropbox</a>, Dropbox tech blog, 2020</li>
@@ -406,6 +829,8 @@ decode: take any k surviving fragments,
         <li><a href="https://pdos.csail.mit.edu/papers/lbfs:sosp01/lbfs.pdf">A low-bandwidth network file system (LBFS)</a>, SOSP 2001</li>
         <li><a href="https://www.usenix.org/conference/atc16/technical-sessions/presentation/xia">FastCDC</a>, USENIX ATC 2016</li>
         <li><a href="https://www.usenix.org/conference/atc12/technical-sessions/presentation/huang">Erasure coding in Windows Azure Storage (LRC)</a>, USENIX ATC 2012</li>
+        <li><a href="https://dev.mysql.com/doc/refman/8.4/en/replication-semisync.html">Semisynchronous replication</a> and its fallback to asynchronous, MySQL 8.4 Reference Manual</li>
+        <li><a href="https://www.usenix.org/conference/osdi14/technical-sessions/presentation/pillai">All file systems are not created equal</a>: crash consistency and file-system ordering, OSDI 2014</li>
       </ul>
     </div>
   </div>
@@ -415,12 +840,12 @@ decode: take any k surviving fragments,
 
 /* ============================================================ the site plan */
 const NODES = {
-  A: { name: 'Laptop A', short: 'Laptop A', ic: 'laptop', det: '2', href: 'dropbox-blocks', sub: 'saves the file' },
-  B: { name: 'Laptop B', short: 'Laptop B', ic: 'laptop', det: '8', href: 'dropbox-trees', sub: 'cursor 1041' },
-  M: { name: 'Metadata', short: 'Metadata', ic: 'db', det: '4', href: 'dropbox-journal', sub: 'ns 7 at 1041' },
-  BS: { name: 'Block service', short: 'Blocks', ic: 'server', det: '3', href: 'dropbox-commit', sub: 'put and get by hash' },
-  N: { name: 'Notification', short: 'Notify', ic: 'bell', det: '5', href: 'dropbox-push', sub: 'holds long-polls' },
-  ST: { name: 'Block store', short: 'Store', ic: 'disks', det: '6', href: 'dropbox-store', sub: 'has h1 h2' },
+  A: { name: 'Laptop A', short: 'Laptop A', ic: 'laptop', det: '3', href: 'dropbox-blocks', sub: 'saves the file' },
+  B: { name: 'Laptop B', short: 'Laptop B', ic: 'laptop', det: '10', href: 'dropbox-trees', sub: 'cursor 1041' },
+  M: { name: 'Metadata', short: 'Metadata', ic: 'db', det: '5', href: 'dropbox-journal', sub: 'ns 7 at 1041' },
+  BS: { name: 'Block service', short: 'Blocks', ic: 'server', det: '4', href: 'dropbox-commit', sub: 'put and get by hash' },
+  N: { name: 'Notification', short: 'Notify', ic: 'bell', det: '6', href: 'dropbox-push', sub: 'holds long-polls' },
+  ST: { name: 'Block store', short: 'Store', ic: 'disks', det: '7', href: 'dropbox-store', sub: 'has h1 h2' },
 };
 const LAYOUT = {
   wide: { A: [0.12, 0.25], B: [0.12, 0.79], M: [0.5, 0.15], BS: [0.5, 0.5], N: [0.5, 0.85], ST: [0.87, 0.5] },
@@ -504,8 +929,9 @@ function drawPlan(s, W, H, o) {
     if (o.msg) out += label(o.msg, rt.mid);
   }
   if (o.pill) {
-    const b = B[o.pill.at];   // below the box, or above it when the box sits low on the sheet
-    out += label(o.pill.t, [b.x, b.y > 0.6 * H ? b.y - b.h / 2 - 18 : b.y + b.h / 2 + 18]);
+    // below the box, or above it when the box sits low on the sheet, clearing the bubble on its top edge
+    const b = B[o.pill.at], lift = o.noBubbles ? 18 : 36;
+    out += label(o.pill.t, [b.x, b.y > 0.6 * H ? b.y - b.h / 2 - lift : b.y + b.h / 2 + 18]);
   }
   s.innerHTML = out;
   if (path && o.animate !== false) token(s, path, 'tok', 800);
@@ -708,10 +1134,10 @@ function chunker(root) {
 }
 
 /* ============================================================ commit protocol */
-const LANES = [['A', 'Laptop A', 'laptop'], ['M', 'Metadata', 'db'], ['BS', 'Blocks', 'server']];
+const LANES = [['A', 'Laptop A', 'laptop'], ['M', 'Metadata', 'db'], ['BS', 'Block service', 'server']];
 const SEQ = {
   edit: [
-    ['A', 'M', 'commit [h1 h2 h3] rev 41', 'Laptop A changed the end of <code>report.pdf</code>. It sends the path, the new block list and the revision it started from: rev 41.'],
+    ['A', 'M', 'commit [h1 h2 h3] rev 41', 'Laptop A changed the end of <code>report.pdf</code>. It sends the path, the new block list, the revision it started from (rev 41) and a fresh request id.'],
     ['M', 'BS', 'have h1 h2 h3?', 'Metadata asks the block service which of the three blocks already exist.'],
     ['BS', 'M', 'h1 ✓  h2 ✓  h3 ✗', '<code>h1</code> and <code>h2</code> are stored already, because rev 41 uses them too. <code>h3</code> is new.'],
     ['M', 'A', 'need [h3]', 'Metadata writes nothing yet. It answers with the blocks it lacks.'],
@@ -721,7 +1147,7 @@ const SEQ = {
     ['M', 'BS', 'have h1 h2 h3?', 'Metadata checks again. It never takes the client’s word for which blocks exist.'],
     ['BS', 'M', 'all ✓', 'Every block is stored.'],
     ['M', 'M', 'journal 1042: rev 42', 'In one transaction metadata checks that rev 41 is still the latest, appends entry 1042 to namespace 7 and points <code>/report.pdf</code> at rev 42. Had another device committed first, this would be a conflict instead.'],
-    ['M', 'A', 'ok, rev 42', 'Laptop A records rev 42. Every other device hears about it through the notification service.'],
+    ['M', 'A', 'ok, rev 42', 'Laptop A records rev 42; other devices hear through the notification service. Had this answer been lost, the retry would carry the same request id and get this same “ok, rev 42” back, not a conflict with itself.'],
   ],
   new: [
     ['A', 'M', 'commit [h5 h6 h7] new', 'A brand-new 9 MB file. Laptop A commits its three block hashes with no parent revision, which means “create”.'],
@@ -745,31 +1171,36 @@ const SEQ = {
   ],
 };
 
-function commitSeq(root) {
-  let scen = 'edit', idx = 0, anim = false;
-  const F = fig(root.querySelector('#db-seq'), (s, W, H) => {
-    const list = SEQ[scen];
-    const m = clamp(W * 0.13, 54, 130);
-    const X = { A: m, M: W / 2, BS: W - m };
+// A sequence diagram: one lane per actor, one message per row, a stepper below. A fifth field
+// marks a step that breaks a promise; it stays carmine once reached.
+function seqFig(root, { at, lanes, data, first, label }) {
+  let scen = first, idx = 0, anim = false;
+  const F = fig(root.querySelector('#' + at), (s, W, H) => {
+    const list = data[scen], n = lanes.length;
+    const m = n > 3 ? clamp(W * 0.1, 44, 110) : clamp(W * 0.13, 54, 130);
+    const X = {};
+    lanes.forEach(([k], i) => { X[k] = m + (W - 2 * m) * i / (n - 1); });
+    const last = lanes[n - 1][0];
     let o = '', path = null;
-    for (const [k, name, ic] of LANES) {
+    for (const [k, name, ic] of lanes) {
       o += icon[ic](X[k], 22, 26, 'ic');
       o += S.text(X[k], 56, name, { class: 't-b t-s', 'text-anchor': 'middle' });
       o += S.line(X[k], 66, X[k], H - 4, { class: 'ln dash' });
     }
-    list.forEach(([f, t, msg], k) => {
-      const y = 94 + k * 40, cur = k === idx, fut = k > idx;
+    list.forEach(([f, t, msg, , bad], k) => {
+      const y = 94 + k * 40, cur = k === idx, fut = k > idx, hot = cur || (bad && !fut);
       if (fut) o += '<g class="fut">';
-      const tc = 't-m halo' + (cur ? ' t-hi' : ' t-dim');
+      const tc = 't-m halo' + (hot ? ' t-hi' : ' t-dim') + (bad ? ' t-b' : '');
+      const lw = tw(msg, 13, true);
       if (f === t) {
-        const x = X[f], left = f === 'BS';
-        o += S.rect(x - 5, y - 12, 10, 24, { class: 'bx' + (cur ? ' on' : ' f') });
+        // a step inside one actor: its label goes right, unless that would leave the figure
+        const x = X[f], left = f === last || x + 12 + lw > W - 2;
+        o += S.rect(x - 5, y - 12, 10, 24, { class: 'bx' + (hot ? ' on' : ' f') });
         o += S.text(left ? x - 12 : x + 12, y + 5, msg, { class: tc, 'text-anchor': left ? 'end' : 'start' });
       } else {
         const x1 = X[f], x2 = X[t], dir = Math.sign(x2 - x1);
-        o += S.line(x1, y, x2 - dir * 5, y, { class: 'ln ' + (cur ? 'on' : 'strong') });
-        o += S.polygon(head(x2 - dir * 2, y, dir > 0 ? 0 : Math.PI, 9), { class: 'hd ' + (cur ? 'on' : 'strong') });
-        const lw = tw(msg, 13, true);
+        o += S.line(x1, y, x2 - dir * 5, y, { class: 'ln ' + (hot ? 'on' : 'strong') });
+        o += S.polygon(head(x2 - dir * 2, y, dir > 0 ? 0 : Math.PI, 9), { class: 'hd ' + (hot ? 'on' : 'strong') });
         o += S.text(clamp((x1 + x2) / 2, lw / 2 + 2, W - lw / 2 - 2), y - 8, msg, { class: tc, 'text-anchor': 'middle' });
         if (cur) path = [[x1, y], [x2 - dir * 5, y]];
       }
@@ -778,16 +1209,64 @@ function commitSeq(root) {
     s.innerHTML = o;
     if (path && anim) token(s, path, 'tok', 650, 5);
     anim = false;
-  }, { height: () => 94 + SEQ[scen].length * 40, label: 'Sequence of messages between Laptop A, the metadata service and the block service during one save.' });
-  const steps = () => SEQ[scen].map(x => ({ cap: x[3] }));
-  const st = stepper(root.querySelector('#db-seq-steps'), steps(), i => { idx = i; anim = true; F.redraw(); });
-  root.querySelector('#db-seq-scen').addEventListener('click', e => {
+  }, { height: () => 94 + data[scen].length * 40, label });
+  const steps = () => data[scen].map(x => ({ cap: x[3] }));
+  const st = stepper(root.querySelector(`#${at}-steps`), steps(), i => { idx = i; anim = true; F.redraw(); });
+  root.querySelector(`#${at}-scen`).addEventListener('click', e => {
     const b = e.target.closest('[data-s]');
     if (!b) return;
     scen = b.dataset.s;
-    for (const x of root.querySelectorAll('#db-seq-scen [data-s]')) x.setAttribute('aria-pressed', String(x === b));
+    for (const x of root.querySelectorAll(`#${at}-scen [data-s]`)) x.setAttribute('aria-pressed', String(x === b));
     st.reset(steps());
   });
+}
+function commitSeq(root) {
+  seqFig(root, { at: 'db-seq', lanes: LANES, data: SEQ, first: 'edit',
+    label: 'Sequence of messages between Laptop A, the metadata service and the block service during one save.' });
+}
+
+/* ============================================================ the collector against a commit */
+// Laptop A put h3 a week ago and went offline before committing, so h3 is exactly what the
+// collector hunts: a stored block that no journal entry names. Three orders of the same events.
+const GC_LANES = [['A', 'Laptop A', 'laptop'], ['M', 'Metadata', 'db'], ['BS', 'Block service', 'server'], ['C', 'Collector', 'trash']];
+const GC_SEQ = {
+  mark: [
+    ['C', 'C', 'h3: unnamed 3 days', 'Laptop A put <code>h3</code> a week ago, then went offline before it could commit. The collector’s scan finds that no journal entry has named <code>h3</code> for three days.'],
+    ['C', 'BS', 'mark h3', 'It does not delete. It marks <code>h3</code>’s index row, and leaves the bytes where they are.'],
+    ['A', 'M', 'commit [h1 h2 h3]', 'Laptop A comes back online and commits its edit.'],
+    ['M', 'BS', 'have h1 h2 h3?', 'Metadata checks the blocks, as every commit does.'],
+    ['BS', 'M', 'h3 marked: ✗', 'A marked block counts as missing, so the check fails and metadata writes nothing.'],
+    ['M', 'A', 'need [h3]', 'Metadata asks for <code>h3</code> again.'],
+    ['A', 'BS', 'put h3', 'The bytes are already stored, so the put writes nothing new. It clears the mark instead.'],
+    ['A', 'M', 'commit again', 'Laptop A commits again. Every block is present and unmarked, so entry 1042 lands and names <code>h3</code>.'],
+    ['C', 'M', 'anything name h3?', 'A day after marking, before it deletes anything, the collector checks the journals again.'],
+    ['M', 'C', 'yes: 1042', 'Entry 1042 names <code>h3</code>, and the mark is gone anyway, so <code>h3</code> stays. The put reached the row second and saw the mark.'],
+  ],
+  check: [
+    ['A', 'M', 'commit [h1 h2 h3]', 'This time Laptop A commits first. <code>h3</code> has been unnamed for three days, so the collector is about to pick it.'],
+    ['M', 'BS', 'have h1 h2 h3?', 'Metadata checks the blocks.'],
+    ['BS', 'M', 'all ✓', '<code>h3</code> is stored and not marked, so the check passes. Metadata will not look again.'],
+    ['C', 'BS', 'mark h3', 'A moment later the collector marks <code>h3</code>. No journal entry names it yet, because the commit has not landed.'],
+    ['M', 'M', 'journal 1042: rev 42', 'The commit lands well within a minute of its check, as every commit must, and entry 1042 names <code>h3</code>.'],
+    ['M', 'A', 'ok, rev 42', 'Laptop A’s save is done.'],
+    ['C', 'M', 'anything name h3?', 'A day later, before deleting, the collector checks the journals again.'],
+    ['M', 'C', 'yes: 1042', 'Entry 1042 names <code>h3</code>.'],
+    ['C', 'BS', 'unmark h3', 'So the collector clears its mark, and <code>h3</code> stays. The day between mark and delete is far longer than any commit may take, so a commit that checked before the mark always shows up in the recheck.'],
+  ],
+  once: [
+    ['A', 'M', 'commit [h1 h2 h3]', 'Now a collector that deletes in one step. Laptop A commits, and <code>h3</code> has been unnamed for three days.'],
+    ['M', 'BS', 'have h1 h2 h3?', 'Metadata checks the blocks.'],
+    ['BS', 'M', 'all ✓', 'All present: <code>h3</code> is still there.'],
+    ['C', 'M', 'anything name h3?', 'The collector checks the journals. The commit has not landed, so nothing names <code>h3</code>.'],
+    ['M', 'C', 'no', 'No entry names it.'],
+    ['C', 'BS', 'delete h3', 'So the collector deletes <code>h3</code> at once.', true],
+    ['M', 'M', 'journal 1042: rev 42', 'The commit, which checked a moment ago, lands. Entry 1042 names a block that no longer exists.', true],
+    ['M', 'A', 'ok, rev 42', 'Laptop A marks rev 42 synced and will never upload <code>h3</code> again. Every other device fails to fetch it: an acknowledged save that nobody can open, breaking G2 and G7.', true],
+  ],
+};
+function gcRace(root) {
+  seqFig(root, { at: 'db-gc', lanes: GC_LANES, data: GC_SEQ, first: 'mark',
+    label: 'Sequence of messages between Laptop A, metadata, the block service and the garbage collector, in the chosen order of events.' });
 }
 
 /* ============================================================ journal and cursors */
@@ -1066,7 +1545,7 @@ const WRITE = [
   { hl: ['fe'], cap: 'A <code>put(h3)</code> reaches a front end in the West zone.' },
   { hl: ['idx'], cap: 'The front end checks the block index. <code>h3</code> is not there, so the bytes must be written.' },
   { hl: ['cell', 'master', 'rt'], cap: 'It picks an open bucket with room, in one of the zone’s cells: bucket 881 in cell 6, which lives on volume 12.' },
-  { hl: ['vol'], cap: 'The block goes to every storage node (OSD) of volume 12. Open volumes hold plain copies, so each node gets the whole block.' },
+  { hl: ['vol'], cap: 'The block goes to every storage node (OSD) of volume 12. Open volumes hold plain copies, so each node gets the whole block. If any node fails to take it, the put is retried on another volume.' },
   { hl: ['osd', 'ext', 'tail'], cap: 'Each OSD appends <code>h3</code> to the end of bucket 881’s extent, behind a small header of hash, length and checksum. Nothing is overwritten in place.' },
   { hl: ['idx', 'tail'], cap: 'Only once every copy is durable does the index get its row: <code>h3 → cell 6, bucket 881</code>. Data first, pointer second.' },
   { hl: ['xz', 'tail'], cap: 'A replication daemon copies the put to the Central zone, normally within a second. Each zone ends up holding every block.' },
@@ -1394,7 +1873,7 @@ const OP_TEXT = { up: 'Upload', down: 'Download', delr: 'Delete on the server', 
 function trees(root) {
   const scenEl = root.querySelector('#db-t-scen'), host = root.querySelector('#db-t');
   const planEl = root.querySelector('#db-t-plan'), cap = root.querySelector('#db-t-cap');
-  const stepB = root.querySelector('#db-t-step'), runB = root.querySelector('#db-t-run');
+  const stepB = root.querySelector('#db-t-step'), runB = root.querySelector('#db-t-run'), crashB = root.querySelector('#db-t-crash');
   let R, Sy, Lo, ops, done, timer = 0;
   onLeave(() => clearInterval(timer));
   scenEl.innerHTML = Object.entries(T_SCEN).map(([k, v]) => `<button type="button" class="btn sm" data-t="${k}">${v.label}</button>`).join('');
@@ -1421,7 +1900,7 @@ function trees(root) {
     planEl.innerHTML = ops.length ? ops.map((o, i) => `<li class="${i < done ? 'done' : i === done ? 'next' : ''}"><b>${OP_TEXT[o.op]}</b> <code>${esc(o.p.split('/').pop())}</code>` +
       `${o.to ? ` → <code>${esc(o.to.split('/').pop())}</code>` : ''}<span class="why">${esc(o.why)}</span></li>`).join('')
       : '<li class="done">Nothing to do: all three trees agree.</li>';
-    stepB.disabled = runB.disabled = done >= ops.length;
+    stepB.disabled = runB.disabled = crashB.disabled = done >= ops.length;
   };
   const load = k => {
     clearInterval(timer); timer = 0;
@@ -1454,39 +1933,389 @@ function trees(root) {
     if (!apply()) return;
     timer = setInterval(() => { if (!apply()) { clearInterval(timer); timer = 0; } }, 900);
   });
+  // the plan lives only in memory: a crash loses it, and comparing the trees again rebuilds what is left
+  crashB.addEventListener('click', () => {
+    clearInterval(timer); timer = 0;
+    const was = done, of = ops.length;
+    ops = planTrees(R, Sy, Lo); done = 0;
+    cap.innerHTML = `Crash after ${was} of ${of} step${of === 1 ? '' : 's'}. The plan lived in memory, so it is gone. On restart the planner compares the three trees again and finds ${ops.length} step${ops.length === 1 ? '' : 's'} left: no log of half-done work is needed.`;
+    render();
+  });
   scenEl.addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (b) load(b.dataset.t); });
   load('both');
 }
 
-/* ============================================================ break it */
-const FAILS = [
-  { id: 'wifi', t: 'Wi-Fi drops halfway through an upload', o: { deadEdges: [['A', 'BS']], on: ['A'], pill: { at: 'A', t: '2 of 3 blocks stored' } },
-    w: 'The blocks that arrived are kept, each under its own hash. No commit was sent, so no device sees anything at all. On reconnect the client commits again, and the server’s “need” list names only the blocks still missing.',
-    r: 'Blocks first, names second; a put by hash is idempotent.' },
-  { id: 'crash', t: 'Laptop B crashes while writing the file', o: { dead: ['B'], hot: [['BS', 'B']], pill: { at: 'B', t: 'Synced not advanced' } },
-    w: 'The download was going to a temporary file, renamed into place only when complete, and the Synced tree was not updated. On restart Remote still differs from Synced, so the planner simply downloads again.',
-    r: 'Advance the Synced tree only after an operation is done.' },
-  { id: 'notify', t: 'A notification server dies', o: { dead: ['N'], deadEdges: [['N', 'B'], ['M', 'N']], hot: [['B', 'M']], pill: { at: 'B', t: 'reconnect, check cursor' } },
-    w: 'Laptop B’s long-poll drops. It reconnects to another notification server, which first compares B’s cursor with the journal head, so a change made during the outage is noticed at once.',
-    r: 'A notification is a hint; the cursor lives on the device and the journal is the truth.' },
-  { id: 'meta', t: 'A metadata shard’s primary fails', o: { dead: ['M'], deadEdges: [['A', 'M'], ['B', 'M']], on: ['A'], pill: { at: 'M', t: 'promote a replica' } },
-    w: 'Commits for the namespaces on that shard fail until a replica is promoted, usually within seconds. Namespaces on other shards never notice. Clients retry the same commit with the same parent revision, so a retry cannot apply twice.',
-    r: 'One namespace, one shard; a commit is a compare-and-swap.' },
-  { id: 'disk', t: 'A disk in the block store dies', o: { on: ['ST'], hot: [['BS', 'ST']], pill: { at: 'ST', t: 'read another copy' } },
-    w: 'Reads of blocks on that disk go to another copy, or are decoded from surviving fragments. The cell’s master notices the missing disk and re-creates its copies and fragments elsewhere, the most exposed volumes first.',
-    r: 'Every volume keeps spare redundancy, and repair restores it before a second failure lands.' },
-  { id: 'zone', t: 'A whole zone goes dark', o: { on: ['ST'], hot: [['BS', 'ST']], pill: { at: 'ST', t: 'the other zone serves' } },
-    w: 'Every block also lives in the other zone. Blocks uploaded in the last second may not have crossed yet, and Dropbox counts that window in its durability model.',
-    r: 'Two zones, with an asynchronous copy measured in seconds.' },
-  { id: 'rot', t: 'A block silently rots on disk', o: { on: ['BS', 'ST'], hot: [['BS', 'ST']], pill: { at: 'BS', t: 'checksum mismatch' } },
-    w: 'The checksum fails when the block is read, or a background scan finds it first. The block is rebuilt from another copy or from parity, and the bad copy is replaced.',
-    r: 'Verify on every read, and scan what nobody reads.' },
-  { id: 'both', t: 'Two laptops edit the same file offline', o: { on: ['A', 'B'], hot: [['A', 'M'], ['B', 'M']], pill: { at: 'M', t: 'rev 41 is stale' } },
-    w: 'Whoever commits first gets rev 42. The second commit says it started from rev 41, so it is refused, and that laptop keeps its version as a conflicted copy. Nothing is lost; a person decides.',
-    r: 'Compare-and-swap on the revision, then the three-tree merge.' },
-];
-const BR_SUB = { A: 'uploads', B: 'downloads', M: 'commits', BS: 'put, get', N: 'long-polls', ST: 'two zones' };
+/* ============================================================ links that pick */
+// A link to #dropbox-contract-g3, #dropbox-plug-4 or #dropbox-break-gc scrolls to its plate and
+// selects that promise, crash point or failure. Each figure registers its selector here.
+const SEL = {};
+function hashHook(root) {
+  const pick = h => {
+    let m;
+    if ((m = /^#?dropbox-contract-g(\d)$/.exec(h)) && SEL.contract) SEL.contract(+m[1]);
+    else if ((m = /^#?dropbox-plug-(\d)$/.exec(h)) && SEL.plug) SEL.plug(+m[1]);
+    else if ((m = /^#?dropbox-break-([a-z]+)$/.exec(h)) && SEL.brk) SEL.brk(m[1]);
+  };
+  const onHash = () => { let h = ''; try { h = decodeURIComponent(location.hash); } catch (e) { /* ignore */ } pick(h); };
+  window.addEventListener('hashchange', onHash);
+  onLeave(() => window.removeEventListener('hashchange', onHash));
+  // the same link clicked twice changes no hash, so clicks pick too
+  root.addEventListener('click', e => { const a = e.target.closest('a[href^="#dropbox-"]'); if (a) pick(a.getAttribute('href')); });
+  onHash();
+}
+const toFig = (root, sel) => {
+  if (window.innerWidth < 980) root.querySelector(sel).scrollIntoView({ behavior: L.reduced() ? 'auto' : 'smooth', block: 'start' });
+};
 
+/* ============================================================ the contract */
+function contract(root) {
+  const list = root.querySelector('#db-ct-list'), card = root.querySelector('#db-ct-card');
+  let cur = 0;
+  const F = fig(root.querySelector('#db-ct'), (s, W, H) => {
+    drawPlan(s, W, H, { ...PROM[cur].o, sub: W >= 640 ? BR_SUB : null, animate: false });
+  }, { height: w => w < 640 ? 520 : clamp(w * 0.5, 360, 440),
+    label: 'The site plan with the boxes and paths that keep the chosen promise highlighted. Each bubble opens that box’s plate.' });
+  const show = () => {
+    const p = PROM[cur];
+    card.innerHTML = `<h3><span class="cn">G${cur + 1}</span>${p.name}</h3><p class="ct-line">${p.line}</p>
+      <dl class="ct">
+        <dt>Kept by</dt><dd><ul class="kept">${p.kept.map(([t, h]) => `<li><a href="#${h}"><span class="pn" aria-label="Plate ${PLATE_N[h]}">${PLATE_N[h]}</span>${t}</a></li>`).join('')}</ul></dd>
+        <dt>Holds while</dt><dd>${p.holds}</dd>
+        <dt>Not promised</dt><dd>${p.not}</dd>
+        <dt>Caught by</dt><dd>${p.caught}</dd>
+        <dt>Tested in</dt><dd class="chips">${testsOf(cur + 1).map(t => `<a class="chip" href="#dropbox-${t}">${testLabel(t)}</a>`).join('')}</dd>
+      </dl>`;
+    for (const x of list.querySelectorAll('[data-g]')) x.setAttribute('aria-pressed', String(+x.dataset.g === cur));
+    F.redraw();
+  };
+  list.innerHTML = PROM.map((p, i) => `<button type="button" class="fail" data-g="${i}" aria-pressed="false"><span class="n">G${i + 1}</span><span>${p.name}</span></button>`).join('');
+  list.addEventListener('click', e => {
+    const b = e.target.closest('[data-g]');
+    if (!b) return;
+    cur = +b.dataset.g; show(); toFig(root, '#db-ct');
+  });
+  SEL.contract = n => { if (PROM[n - 1]) { cur = n - 1; show(); } };
+  show();
+}
+
+/* ============================================================ pull the plug */
+const MARKS = { '!': 'bad', '?': 'warn', '+': 'chg' };
+const unmark = v => v.replace(/[!?+]$/, '');
+function plBoard(base, patch) {
+  const b = {};
+  for (const [c] of PL_COLS) b[c] = base[c].map(r => r.slice());
+  for (const [k, v] of Object.entries(patch)) {
+    const c = k.slice(0, 1), key = k.slice(2);
+    const row = b[c].find(r => r[0] === key);
+    if (row) row[1] = v; else b[c].push([key, v]);
+  }
+  return b;
+}
+function plState(c, view) {
+  const d = CRASH[c].v[view];
+  const b = plBoard(d[0], d[1]);
+  if (view === 'after') {   // mark every cell that recovery changed
+    const was = plBoard(...CRASH[c].v.crash);
+    for (const [col] of PL_COLS) for (const r of b[col]) {
+      const w = was[col].find(x => x[0] === r[0]);
+      if (!w || unmark(w[1]) !== unmark(r[1])) r[1] = unmark(r[1]) + '+';
+    }
+  }
+  return b;
+}
+function plLayout(W, b) {
+  const cols = W >= 720 ? 4 : 2, gap = 12, cw = (W - (cols - 1) * gap - 2) / cols;
+  const stacked = cw < 200, rh = stacked ? 40 : 28, rg = 4, hh = 34;
+  const rows = Math.max(...PL_COLS.map(([c]) => b[c].length));
+  const colH = hh + rows * (rh + rg), top = 96, bands = 4 / cols;
+  return { cols, gap, cw, stacked, rh, rg, hh, colH, top, H: top + bands * colH + (bands - 1) * 14 + 2 };
+}
+
+function plug(root) {
+  const list = root.querySelector('#db-pl-list'), capEl = root.querySelector('#db-pl-cap');
+  const keyEl = root.querySelector('#db-pl-key'), viewEl = root.querySelector('#db-pl-view');
+  let cur = 2, view = 'crash';
+  const F = fig(root.querySelector('#db-pl'), (s, W) => {
+    const b = plState(cur, view), g = plLayout(W, b);
+    let o = '';
+    // the timeline: nine moments, Laptop A's half and Laptop B's half
+    const x0 = 22, x1 = W - 22, X = i => x0 + (x1 - x0) * i / 8, ty = 44;
+    o += S.line(x0, ty, x1, ty, { class: 'ln strong' });
+    const mid = (X(5) + X(6)) / 2;
+    o += S.line(mid, 6, mid, ty + 14, { class: 'ln dash' });
+    o += S.text((X(0) + X(5)) / 2, 16, 'Laptop A saves', { class: 't-s t-dim', 'text-anchor': 'middle' });
+    o += S.text((X(6) + X(8)) / 2, 16, W < 560 ? 'B catches up' : 'Laptop B catches up', { class: 't-s t-dim', 'text-anchor': 'middle' });
+    CRASH.forEach((c, i) => {
+      const x = X(i), on = i === cur;
+      o += `<g class="hit" data-c="${i}">` + S.circle(x, ty, 20, { fill: 'transparent' }) +
+        S.circle(x, ty, 13, { class: 'bx' + (on ? ' on' : ' f') }) +
+        S.text(x, ty + 5, String(i + 1), { class: 't-s t-b' + (on ? ' t-hi' : ''), 'text-anchor': 'middle' }) + '</g>';
+    });
+    const title = `${cur + 1}. ${CRASH[cur].s}`, tw0 = tw(title, 13, false, 600);
+    o += S.text(clamp(X(cur), tw0 / 2 + 1, W - tw0 / 2 - 1), ty + 36, title, { class: 't-s t-b t-hi', 'text-anchor': 'middle' });
+    // the four machines and what each holds
+    PL_COLS.forEach(([c, name, ic], k) => {
+      const x = 1 + (k % g.cols) * (g.cw + g.gap), y = g.top + Math.floor(k / g.cols) * (g.colH + 14);
+      o += icon[ic](x + 13, y + 13, 22, 'ic');
+      o += S.text(x + 32, y + 18, name, { class: 't-b t-s' });
+      b[c].forEach(([key, val], r) => {
+        const m = /[!?+]$/.exec(val), kind = m ? MARKS[m[0]] : '', v = unmark(val);
+        const ry = y + g.hh + r * (g.rh + g.rg);
+        o += S.rect(x, ry, g.cw, g.rh, { rx: 4, class: 'bx' + (kind === 'bad' ? ' on' : kind ? ' ' + kind : '') });
+        const vc = 't-m' + (kind === 'bad' ? ' t-hi t-b' : kind === 'chg' ? ' t-b' : '');
+        if (g.stacked) {
+          o += S.text(x + 8, ry + 16, key, { class: 't-s t-dim' });
+          o += S.text(x + 8, ry + 33, v, { class: vc });
+        } else {
+          o += S.text(x + 10, ry + 19, key, { class: 't-s t-dim' });
+          o += S.text(x + g.cw - 10, ry + 19, v, { class: vc, 'text-anchor': 'end' });
+        }
+      });
+    });
+    s.innerHTML = o;
+  }, { height: w => plLayout(w, plState(cur, view)).H,
+    label: 'A timeline of nine crash points in one save, and the state of Laptop A, the block store, the journal and Laptop B at the chosen point.' });
+  const show = () => {
+    const c = CRASH[cur];
+    const [lead, txt] = view === 'crash' ? ['Left behind.', c.left] : view === 'after' ? ['Recovery.', c.rec] : ['If the rule were broken.', c.broken];
+    capEl.innerHTML = `<h3><span class="cn">${cur + 1}</span>${c.t}</h3><p><b>${lead}</b> ${txt}</p>` +
+      `<p class="rule"><b>Rule:</b> ${c.rule}</p>` +
+      `<p class="keeps"><span class="dim">${view === 'broken' ? 'Would break' : 'At stake'}</span>${c.keeps.map(gchip).join('')}</p>`;
+    for (const x of list.querySelectorAll('[data-c]')) x.setAttribute('aria-pressed', String(+x.dataset.c === cur));
+    for (const x of viewEl.querySelectorAll('[data-v]')) x.setAttribute('aria-pressed', String(x.dataset.v === view));
+    const used = new Set(), b = plState(cur, view);
+    for (const [col] of PL_COLS) for (const [, v] of b[col]) { const m = /[!?+]$/.exec(v); if (m) used.add(m[0]); }
+    keyEl.innerHTML = [['+', 'chg', 'changed by recovery'], ['?', 'warn', 'at risk'], ['!', 'bad', 'broken']]
+      .filter(([m]) => used.has(m)).map(([, k, t]) => `<span><i class="sw ${k}"></i>${t}</span>`).join('');
+    F.redraw();
+  };
+  const groups = [['Laptop A saves', 0, 6], ['Laptop B catches up', 6, 9]];
+  list.innerHTML = groups.map(([name, a, z]) => `<h3 class="fg">${name}</h3>` + CRASH.slice(a, z).map((c, j) =>
+    `<button type="button" class="fail" data-c="${a + j}" aria-pressed="false"><span class="n">${a + j + 1}</span><span>${c.t}</span></button>`).join('')).join('');
+  list.addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) { cur = +b.dataset.c; show(); toFig(root, '#db-pl-view'); } });
+  root.querySelector('#db-pl').addEventListener('click', e => { const g = e.target.closest('[data-c]'); if (g) { cur = +g.dataset.c; show(); } });
+  viewEl.addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (b) { view = b.dataset.v; show(); } });
+  SEL.plug = n => { if (CRASH[n - 1]) { cur = n - 1; show(); } };
+  show();
+}
+
+/* ============================================================ durability, computed */
+const SCHEMES = [['3 copies', 3, 2], ['Reed–Solomon 6 + 3', 9, 3], ['LRC 12 + 2 + 2', 16, 3]];
+// Mean time to data loss of one volume, in years. A birth–death chain over how many of its n
+// fragments are down at once: each fails at rate λ, each lost one is rebuilt at rate μ, and the
+// volume is lost at m + 1. τ_j, the expected time from j losses to j + 1, obeys
+// τ_0 = 1 / (nλ) and τ_j = (1 + jμ τ_(j−1)) / ((n − j)λ); the sum of τ_0 … τ_m is the answer.
+function mttdl(n, m, afr, hours) {
+  const lam = -Math.log(1 - afr), mu = 8766 / hours;
+  let t = 1 / (n * lam), sum = t;
+  for (let j = 1; j <= m; j++) { t = (1 + j * mu * t) / ((n - j) * lam); sum += t; }
+  return sum;
+}
+const nines1 = (n, m, afr, h) => Math.log10(mttdl(n, m, afr, h));
+// Two zones: lost only if the other zone loses the same data within one rebuild, so P = 2 p² (h / year).
+const nines2 = (n, m, afr, h) => 2 * nines1(n, m, afr, h) - Math.log10(2) - Math.log10(h / 8766);
+const n1 = v => fmt(v, v < 9.95 && Math.abs(v - Math.round(v)) >= 0.05 ? 1 : 0);
+const dur = h => h < 23.5 ? `${n1(h)} hour${n1(h) === '1' ? '' : 's'}` : `${n1(h / 24)} day${n1(h / 24) === '1' ? '' : 's'}`;
+
+function durability(root) {
+  const segEl = root.querySelector('#db-du-s'), afrIn = root.querySelector('#db-du-afr'), repIn = root.querySelector('#db-du-rep');
+  const out = root.querySelector('#db-du-out'), tbl = root.querySelector('#db-du-tbl'), host = root.querySelector('#db-du');
+  let sc = 1, hov = null;
+  const hoursOf = v => 720 ** (v / 100);   // the slider runs from 1 hour to 30 days on a log scale
+  const F = fig(host, (s, W, H) => {
+    const [, n, m] = SCHEMES[sc], afr = +afrIn.value / 100, hNow = hoursOf(+repIn.value);
+    const wide = W >= 560;
+    const x0 = 34, x1 = W - (wide ? 118 : 14), pt = 30, pb = 30;
+    const X = h => x0 + (x1 - x0) * Math.log(h) / Math.log(720);
+    const Hx = x => Math.exp(clamp((x - x0) / (x1 - x0), 0, 1) * Math.log(720));
+    const f1 = h => nines1(n, m, afr, h), f2 = h => nines2(n, m, afr, h);
+    const top = Math.max(30, Math.ceil(f2(1) / 10) * 10);
+    const Y = v => pt + (H - pt - pb) * (1 - clamp(v, 0, top) / top);
+    let o = S.text(0, 11, 'nines', { class: 't-s t-dim' });
+    for (let v = 0; v <= top; v += 10) {
+      o += S.line(x0, Y(v), x1, Y(v), { class: 'grid' });
+      o += S.text(x0 - 8, Y(v) + 4, String(v), { class: 't-s t-dim', 'text-anchor': 'end' });
+    }
+    const TK = wide ? [[1, '1 h'], [6, '6 h'], [24, '1 day'], [168, '1 week'], [720, '30 days']] : [[1, '1 h'], [6, '6 h'], [24, '1 day'], [720, '30 days']];
+    o += S.line(x0, H - pb, x1, H - pb, { class: 'ln strong' });
+    for (const [h, t] of TK) {
+      o += S.line(X(h), H - pb, X(h), H - pb + 5, { class: 'ln strong' });
+      o += S.text(X(h), H - pb + 20, t, { class: 't-s t-dim', 'text-anchor': h === 1 ? 'start' : h === 720 ? 'end' : 'middle' });
+    }
+    const THR = [[12, 'claimed: 12'], [27, 'modelled: 27']].filter(([v]) => v < top);
+    for (const [v] of THR) o += S.line(x0, Y(v), x1, Y(v), { class: 'thr' });
+    const pts = f => { const a = []; for (let k = 0; k <= 72; k++) { const h = 720 ** (k / 72); a.push([X(h), Y(f(h))]); } return a; };
+    o += S.poly(pts(f1), { class: 's1' }) + S.poly(pts(f2), { class: 's2' });
+    if (wide) {   // direct labels in the right margin, pushed apart so they never overlap
+      const labs = [{ v: f1(720), t: 'one zone', k: 's1' }, { v: f2(720), t: 'two zones', k: 's2' }, ...THR.map(([v, t]) => ({ v, t, k: 'thr' }))]
+        .map(l => ({ ...l, y: Y(l.v) })).sort((a, b) => a.y - b.y);
+      for (let i = 1; i < labs.length; i++) labs[i].y = Math.max(labs[i].y, labs[i - 1].y + 17);
+      const over = labs[labs.length - 1].y - (H - pb - 4);
+      if (over > 0) for (const l of labs) l.y -= over;
+      for (const l of labs) {
+        o += S.line(x1 + 6, l.y, x1 + 18, l.y, { class: l.k });
+        o += S.text(x1 + 23, l.y + 4.5, l.t, { class: 't-s' + (l.k === 'thr' ? ' t-dim' : '') });
+      }
+    }
+    // the rebuild time set below: a dot on each line, with its value
+    const cx = X(hNow);
+    o += S.line(cx, pt, cx, H - pb, { class: 'ln dash' });
+    for (const [f, d] of [[f1, 'd1'], [f2, 'd2']]) {
+      const v = f(hNow), y = Y(v), t = fmt(v, 1), w = tw(t, 13, false, 600);
+      const right = cx + 12 + w < x1;
+      o += S.text(right ? cx + 10 : cx - 10, y - 9, t, { class: 't-s t-b halo', 'text-anchor': right ? 'start' : 'end' });
+      o += S.circle(cx, y, 5, { class: 'dot ' + d });
+    }
+    if (hov !== null) {   // crosshair and tooltip
+      const hx = clamp(hov, x0, x1), h = Hx(hx), v1 = f1(h), v2 = f2(h);
+      o += S.line(hx, pt, hx, H - pb, { class: 'xhair' });
+      o += S.circle(hx, Y(v1), 4, { class: 'dot d1' }) + S.circle(hx, Y(v2), 4, { class: 'dot d2' });
+      const L3 = [`Rebuild in ${dur(h)}`, `one zone: ${fmt(v1, 1)} nines`, `two zones: ${fmt(v2, 1)} nines`];
+      const bw = Math.max(tw(L3[0], 13, false, 600), tw(L3[1], 13), tw(L3[2], 13)) + 42, bh = 66;
+      const bx = clamp(hx + 14 + bw < W ? hx + 14 : hx - 14 - bw, x0 + 4, W - bw - 2), by = pt + 2;
+      o += S.rect(bx, by, bw, bh, { rx: 6, class: 'tip' });
+      o += S.text(bx + 12, by + 19, L3[0], { class: 't-s t-b' });
+      o += S.line(bx + 12, by + 36, bx + 26, by + 36, { class: 's1' }) + S.text(bx + 32, by + 40.5, L3[1], { class: 't-s' });
+      o += S.line(bx + 12, by + 54, bx + 26, by + 54, { class: 's2' }) + S.text(bx + 32, by + 58.5, L3[2], { class: 't-s' });
+    }
+    s.innerHTML = o;
+  }, { height: w => w < 560 ? 290 : 330,
+    label: 'Chart of nines of durability against the time to rebuild a lost fragment, for one zone and for two zones, with Dropbox’s claimed 12 and modelled 27 nines marked.' });
+  const move = e => { const r = host.getBoundingClientRect(); hov = e.clientX - r.left; F.redraw(); };
+  host.addEventListener('pointermove', move);
+  host.addEventListener('pointerdown', move);
+  host.addEventListener('pointerleave', () => { hov = null; F.redraw(); });
+  root.querySelector('#db-du-key').innerHTML = '<span><i class="sw s1"></i>One zone</span><span><i class="sw s2"></i>Two zones</span>' +
+    '<span><i class="sw thr"></i>Dropbox’s public claim, 12 nines, and its own model, about 27</span>';
+  const update = () => {
+    const [, n, m] = SCHEMES[sc], afr = +afrIn.value / 100, h = hoursOf(+repIn.value);
+    root.querySelector('#db-du-afr-v').textContent = `${n1(afr * 100)}%`;
+    root.querySelector('#db-du-rep-v').textContent = dur(h);
+    const a = nines1(n, m, afr, h), b = nines2(n, m, afr, h);
+    const gain = mttdl(n + 1, m + 1, afr, h) / mttdl(n, m, afr, h);
+    const every = 10 ** a / 1e9;   // years between losses among a billion 1 GB volumes, about an exabyte
+    out.innerHTML = [
+      ['One zone', `${fmt(a, 1)} nines`, 'that a volume survives the year'],
+      ['Two zones', `${fmt(b, 1)} nines`, 'both must lose it within one rebuild'],
+      ['One more parity fragment', `×${short(gain)}`, 'time to loss, roughly μ/λ'],
+      ['An exabyte in one zone', every >= 1 ? `1 per ${short(every)} yr` : `${short(1 / every)} a year`, 'volumes lost, at 1 GB each'],
+    ].map(([k, v, t], i) => `<div><div class="k">${k}</div><div class="v${i === 3 && every < 100 ? ' red' : ''}">${v}</div><div class="n">${t}</div></div>`).join('');
+    const rows = [[1, '1 hour'], [6, '6 hours'], [24, '1 day'], [168, '1 week'], [720, '30 days']];
+    tbl.innerHTML = `<caption>Nines, one zone / two zones, with ${n1(afr * 100)}% of disks failing a year</caption>` +
+      `<thead><tr><th scope="col">Rebuild</th>${SCHEMES.map(x => `<th scope="col" class="num">${x[0]}</th>`).join('')}</tr></thead><tbody>` +
+      rows.map(([hh, t]) => `<tr><th scope="row">${t}</th>${SCHEMES.map(([, nn, mm]) =>
+        `<td class="num">${fmt(nines1(nn, mm, afr, hh), 1)} / ${fmt(nines2(nn, mm, afr, hh), 1)}</td>`).join('')}</tr>`).join('') + '</tbody>';
+    F.redraw();
+  };
+  segEl.innerHTML = SCHEMES.map((x, i) => `<button type="button" class="btn sm" data-s="${i}" aria-pressed="${i === sc}">${x[0]}</button>`).join('');
+  segEl.addEventListener('click', e => {
+    const b = e.target.closest('[data-s]');
+    if (!b) return;
+    sc = +b.dataset.s;
+    for (const x of segEl.querySelectorAll('[data-s]')) x.setAttribute('aria-pressed', String(x === b));
+    update();
+  });
+  afrIn.addEventListener('input', update);
+  repIn.addEventListener('input', update);
+  update();
+}
+
+/* ============================================================ failure domains */
+function racks(root) {
+  const seg = root.querySelector('#db-rk-s'), cutB = root.querySelector('#db-rk-cut'), cap = root.querySelector('#db-rk-cap');
+  const FR = ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'P1', 'P2', 'P3'];
+  let mode = 'spread', cut = false;
+  const place = i => mode === 'spread' ? [i, 1] : [Math.floor(i / 3), i % 3];   // [rack, slot]
+  const left = () => FR.filter((_, i) => !(cut && place(i)[0] === 1)).length;
+  const sh = 22, sg = 6, y0 = 30, rh = 10 + 3 * sh + 2 * sg;
+  const F = fig(root.querySelector('#db-rk'), (s, W) => {
+    const g = W < 480 ? 5 : 10, rw = (W - 2 - 8 * g) / 9, n = left();
+    let o = S.text(1, 16, W < 640 ? 'Any 6 of 9 rebuild it' : 'One volume, Reed–Solomon 6 + 3: any 6 of its 9 fragments rebuild it', { class: 't-s t-dim' });
+    o += S.text(W - 1, 16, `${n} of 9 left, ${n - 6} spare`, { class: 't-s t-b' + (n - 6 < 1 ? ' t-hi' : ''), 'text-anchor': 'end' });
+    for (let r = 0; r < 9; r++) {
+      const x = 1 + r * (rw + g), dead = cut && r === 1;
+      o += S.rect(x, y0, rw, rh, { rx: 3, class: 'bx' + (dead ? ' off' : '') });
+      if (dead) o += S.line(x + 3, y0 + 3, x + rw - 3, y0 + rh - 3, { class: 'cross' }) + S.line(x + rw - 3, y0 + 3, x + 3, y0 + rh - 3, { class: 'cross' });
+      for (let k = 0; k < 3; k++) {
+        const sy = y0 + 5 + k * (sh + sg);
+        const i = FR.findIndex((_, j) => { const p = place(j); return p[0] === r && p[1] === k; });
+        if (i < 0) { o += S.rect(x + 3, sy, rw - 6, sh, { rx: 2, class: 'bx thin' }); continue; }
+        o += S.rect(x + 3, sy, rw - 6, sh, { rx: 2, class: 'bx ' + (dead ? 'on' : 'f') });
+        o += S.text(x + rw / 2, sy + 15.5, FR[i], { class: 't-m' + (dead ? ' t-hi t-b' : ''), 'text-anchor': 'middle' });
+      }
+      o += S.text(x + rw / 2, y0 + rh + 18, rw >= 56 ? `rack ${r + 1}` : String(r + 1), { class: 't-s' + (dead ? ' t-hi t-b' : ' t-dim'), 'text-anchor': 'middle' });
+    }
+    s.innerHTML = o;
+  }, { height: () => y0 + rh + 26, label: 'Nine racks holding the nine fragments of one volume, either one per rack or three per rack, with rack 2 able to lose power.' });
+  const show = () => {
+    for (const x of seg.querySelectorAll('[data-p]')) x.setAttribute('aria-pressed', String(x.dataset.p === mode));
+    cutB.textContent = cut ? 'Restore rack 2' : 'Cut power to rack 2';
+    cap.innerHTML = !cut
+      ? (mode === 'spread'
+        ? 'Each of the nine racks holds one fragment of this volume: six of data (D) and three of parity (P). The other slots hold other volumes.'
+        : 'The same nine fragments, packed three to a rack. On paper the volume still survives any three failures.')
+      : (mode === 'spread'
+        ? '<b>8 of 9 fragments left.</b> The volume can lose two more while repair rebuilds D2 on a rack it does not use yet.'
+        : '<b>6 of 9 fragments left.</b> Still readable, but one more failure anywhere loses the volume: one rack took all of its spare redundancy.');
+    F.redraw();
+  };
+  seg.addEventListener('click', e => { const b = e.target.closest('[data-p]'); if (b) { mode = b.dataset.p; show(); } });
+  cutB.addEventListener('click', () => { cut = !cut; show(); });
+  show();
+}
+
+/* ============================================================ checkers */
+const CK_X = ['put', '1 min', '1 hour', '1 day', '1 week', 'months', 'delete', 'wiped'];
+const CK_LANES = [['Storage Watcher', 'reads new blocks back'], ['Disk Scrubber', 're-reads every disk'],
+  ['Metadata Scanner', 'index matches disks?'], ['Cross-zone Verifier', 'in both zones?'], ['Referee, Inspector', 'check each delete']];
+function checkers(root) {
+  const lhOf = W => W < 640 ? 54 : 44;
+  fig(root.querySelector('#db-ck'), (s, W) => {
+    const narrow = W < 640, lh = lhOf(W);
+    // on a phone the trash stretch gets more room, so its two labels never touch
+    const POS = narrow ? [0, 0.12, 0.24, 0.36, 0.48, 0.6, 0.7, 1] : [0, 1, 2, 3, 4, 5, 6, 7].map(k => k / 7);
+    const x0 = narrow ? 6 : 176, x1 = W - 6, X = i => x0 + (x1 - x0) * POS[i];
+    const diamond = (x, y) => S.polygon([[x, y - 7], [x + 7, y], [x, y + 7], [x - 7, y]], { class: 'mk' });
+    let o = S.rect(X(0), 6, X(6) - X(0) - 2, 22, { rx: 3, class: 'bx f' });
+    o += S.text(X(0) + 8, 21.5, 'h3 stored and in use', { class: 't-s' });
+    o += S.rect(X(6) + 2, 6, X(7) - X(6) - 2, 22, { rx: 3, class: 'bx warn' });
+    o += S.text((X(6) + X(7)) / 2 + 1, 21.5, 'trash', { class: 't-s', 'text-anchor': 'middle' });
+    const top = 40;
+    CK_LANES.forEach(([name, what], i) => {
+      const y = top + i * lh + (narrow ? 34 : 22);
+      if (narrow) {
+        o += S.text(x0, y - 15, name, { class: 't-s t-b' });
+        o += S.text(x0 + tw(name, 13, false, 600) + 8, y - 15, what, { class: 't-s t-dim' });
+      } else {
+        o += S.text(x0 - 16, y - 3, name, { class: 't-s t-b', 'text-anchor': 'end' });
+        o += S.text(x0 - 16, y + 13, what, { class: 't-s t-dim', 'text-anchor': 'end' });
+      }
+      const a = i === 4 ? X(6) : X(0), b = i === 4 ? X(7) : X(6);
+      o += S.line(a, y, b, y, { class: 'ln' });
+      if (i === 0) for (let k = 1; k <= 4; k++) o += diamond(X(k), y);
+      if (i === 1) {
+        const p = (b - a) / 9, pts = [];
+        for (let k = 0; k < 9; k++) pts.push([a + k * p, y + 7], [a + (k + 1) * p - 0.5, y - 7]);
+        pts.push([b, y + 7]);
+        o += S.poly(pts, { class: 'ln strong' });
+      }
+      if (i === 2 || i === 3) {
+        const p = (b - a) / 12;
+        for (let k = 0; k < 12; k++) { const x = a + (k + (i === 3 ? 0.75 : 0.25)) * p; o += S.line(x, y - 7, x, y + 7, { class: 'ln strong' }); }
+      }
+      if (i === 4) for (const f of [1 / 3, 2 / 3]) o += diamond(a + (b - a) * f, y);
+    });
+    const ay = top + 5 * lh + 6;
+    const lab = narrow ? [0, 2, 4, 6, 7] : [0, 1, 2, 3, 4, 5, 6, 7];
+    o += S.line(X(0), ay, X(7), ay, { class: 'ln' });
+    for (let k = 0; k < 8; k++) o += S.line(X(k), ay - 4, X(k), ay + 3, { class: 'ln strong' });
+    for (const k of lab) o += S.text(X(k), ay + 19, CK_X[k], { class: 't-s t-dim', 'text-anchor': k === 0 ? 'start' : k === 7 ? 'end' : 'middle' });
+    s.innerHTML = o;
+  }, { height: w => 40 + 5 * lhOf(w) + 32,
+    label: 'One block’s life from put to wipe, with the checkers that read it: the Storage Watcher after a minute, an hour, a day and a week; the disk scrubber continuously; the metadata scanner and cross-zone verifier periodically; and two checks on every delete before the wipe.' });
+}
+
+/* ============================================================ break a part */
 function breakIt(root) {
   const list = root.querySelector('#db-br-list'), capEl = root.querySelector('#db-br-cap');
   let cur = FAILS[0];
@@ -1494,18 +2323,21 @@ function breakIt(root) {
     drawPlan(s, W, H, { ...cur.o, sub: W >= 640 ? BR_SUB : null, noBubbles: true, animate: false });
   }, { height: w => w < 640 ? 520 : clamp(w * 0.5, 360, 440), label: 'The site plan with the chosen failure crossed out and the path that recovers from it highlighted.' });
   const show = () => {
-    capEl.innerHTML = `<h3>${cur.t}</h3><p>${cur.w}</p><p class="rule"><b>Rule:</b> ${cur.r}</p>`;
+    capEl.innerHTML = `<h3><span class="cn">${FAILS.indexOf(cur) + 1}</span>${cur.t}</h3><p>${cur.w}</p>` +
+      `<p class="meta"><b>Noticed by:</b> ${cur.d}</p><p class="rule"><b>Rule:</b> ${cur.r}</p>` +
+      `<p class="keeps"><span class="dim">Keeps</span>${cur.k.map(gchip).join('')}</p>`;
     for (const x of list.querySelectorAll('[data-f]')) x.setAttribute('aria-pressed', String(x.dataset.f === cur.id));
     F.redraw();
   };
-  list.innerHTML = FAILS.map((f, i) => `<button type="button" class="fail" data-f="${f.id}" aria-pressed="false"><span class="n">${i + 1}</span><span>${f.t}</span></button>`).join('');
+  list.innerHTML = FAIL_GROUPS.map(([g, name]) => `<h3 class="fg">${name}</h3>` + FAILS.filter(f => f.g === g).map(f =>
+    `<button type="button" class="fail" data-f="${f.id}" aria-pressed="false"><span class="n">${FAILS.indexOf(f) + 1}</span><span>${f.t}</span></button>`).join('')).join('');
   list.addEventListener('click', e => {
     const b = e.target.closest('[data-f]');
     if (!b) return;
     cur = FAILS.find(f => f.id === b.dataset.f);
-    show();
-    if (window.innerWidth < 980) root.querySelector('#db-br').scrollIntoView({ behavior: L.reduced() ? 'auto' : 'smooth', block: 'start' });
+    show(); toFig(root, '#db-br');
   });
+  SEL.brk = id => { const f = FAILS.find(x => x.id === id); if (f) { cur = f; show(); } };
   show();
 }
 
@@ -1513,11 +2345,14 @@ function breakIt(root) {
 const INV = {
   'content-addressing': 'Name bytes by their hash. The same bytes get the same name, a name cannot lie, and storing something twice is a no-op.',
   chunking: 'Cut where the content says so, and an insertion only disturbs the blocks around it.',
+  'crash-ordering': 'Write the data, then the pointer to it, so a crash leaves garbage, never a pointer to nothing. Collect the garbage in two steps a day apart, so a late pointer always wins.',
+  idempotency: 'Give every request an id and remember the answer. A retry after a lost reply gets the first answer, not a second effect.',
   journal: 'Number every change and let each reader keep its own position. Catching up is one range scan.',
-  push: 'Hold a request open and answer when something changes. The answer is a hint; the truth stays in the journal.',
+  push: 'Hold a request open and answer when something changes. The answer is only a hint, so every wait ends in a check against the journal.',
   'blob-packing': 'Pack small objects into big append-only files with an index. Replicate, move and repair the big files.',
-  'erasure-coding': 'Copies for hot data, parity for cold. k + m fragments survive any m losses for (k + m) / k the space.',
-  'three-way-merge': 'Keep the last agreed state. Comparing each side with it tells you who changed what.',
+  'erasure-coding': 'k + m fragments survive any m losses for (k + m) / k the space. Durability is parity times repair speed, across independent failure domains.',
+  verification: 'Re-read what was written, with checkers that do not share the writer’s code. Redundancy survives hardware; only checking catches bugs.',
+  'three-way-merge': 'Keep the last agreed state. Comparing each side with it says who changed what, and after a crash, what is left to do.',
 };
 function cards(root) {
   const me = Book.toc.find(c => c.id === 'dropbox');
@@ -1532,16 +2367,18 @@ function cards(root) {
 Book.register({
   id: 'dropbox', n: 1, title: 'Dropbox moves names, not files',
   sections: [
-    { id: 'dropbox-plan', label: 'Site plan' }, { id: 'dropbox-numbers', label: '1 Numbers' },
-    { id: 'dropbox-blocks', label: '2 Blocks' }, { id: 'dropbox-commit', label: '3 Commit' },
-    { id: 'dropbox-journal', label: '4 Journal' }, { id: 'dropbox-push', label: '5 Push' },
-    { id: 'dropbox-store', label: '6 Block store' }, { id: 'dropbox-parity', label: '7 Parity' },
-    { id: 'dropbox-trees', label: '8 Three trees' }, { id: 'dropbox-break', label: '9 Break it' },
-    { id: 'dropbox-summary', label: '10 Parts bin' },
+    { id: 'dropbox-plan', label: 'Site plan' }, { id: 'dropbox-contract', label: '1 Contract' },
+    { id: 'dropbox-numbers', label: '2 Numbers' }, { id: 'dropbox-blocks', label: '3 Blocks' },
+    { id: 'dropbox-commit', label: '4 Commit' }, { id: 'dropbox-journal', label: '5 Journal' },
+    { id: 'dropbox-push', label: '6 Push' }, { id: 'dropbox-store', label: '7 Block store' },
+    { id: 'dropbox-parity', label: '8 Parity' }, { id: 'dropbox-proof', label: '9 Durability' },
+    { id: 'dropbox-trees', label: '10 Three trees' }, { id: 'dropbox-plug', label: '11 Pull the plug' },
+    { id: 'dropbox-break', label: '12 Break a part' }, { id: 'dropbox-summary', label: '13 Parts bin' },
   ],
   mount(root) {
     root.innerHTML = HTML;
-    const run = [sitePlan, numbers, contentHash, chunker, commitSeq, journal, namespaces, pollFig, herdFig, store, xorFig, rsFig, ecTable, trees, breakIt, cards];
+    const run = [sitePlan, contract, numbers, contentHash, chunker, commitSeq, gcRace, journal, namespaces, pollFig, herdFig, store,
+      xorFig, rsFig, ecTable, durability, racks, checkers, trees, plug, breakIt, cards, hashHook];
     for (const f of run) {
       try { f(root); } catch (err) { console.error('figure failed:', f.name, err); }
     }

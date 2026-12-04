@@ -1,0 +1,122 @@
+# Review log
+
+Each review pass reads a sheet against the rubric below, records what it finds, and closes every
+finding in the same change. A pass that finds nothing significant ends the loop for that sheet.
+
+## Rubric
+
+**Guarantees**
+
+- **R1** The sheet states its contract: each promise in one plain sentence, numbered G1 … Gn.
+- **R2** Every promise names the mechanism that keeps it and links to the plate that draws it.
+- **R3** Every promise states what it assumes (holds while) and what it does not cover (not promised).
+- **R4** Every promise names how a violation is caught, and every plate says which promises it keeps.
+
+**Failure modes**
+
+- **R5** Every multi-step write path is crash-tested at every step: the state left behind, the
+  recovery, and what breaks if the ordering rule is reversed.
+- **R6** Every component failure shows its blast radius, how it is noticed, how it recovers, and
+  which promise survives.
+- **R7** Races (collection against upload, failover against replication, retry against commit) are
+  drawn, not just named.
+- **R8** Durability is computed, not asserted: redundancy, repair time, failure rate, independence.
+- **R9** The assumptions behind the arithmetic (independent failures, correct software) have their
+  own defences on the sheet.
+- **R14** Every bound a promise relies on (a timeout, a grace period, a replication delay, a repair
+  time) is either enforced or measured with an alarm, and the sheet says which.
+- **R15** Every check-then-act that spans two machines names what closes the gap between the check
+  and the act: one transaction, a row both sides must touch, a fence, or a wait longer than the act.
+
+**Truth**
+
+- **R10** Every fact has a source on the sheet; anything a company has not published carries a
+  reconstruction tag.
+- **R11** Numbers in figures are computed by the page and spot-checked by a script.
+
+**Form**
+
+- **R12** Visual first: each new idea is a figure or an interaction; a note is at most two sentences.
+- **R13** Reads at 390, 720 and 1280 px, light and dark; nothing under 13 px; controls at least
+  40 px tall; no page-level overflow; no console errors.
+
+## Sheet 1, Dropbox: pass 1
+
+| # | Rubric | Finding | Resolution |
+| --- | --- | --- | --- |
+| F1 | R1–R4 | The sheet never says what Dropbox promises, so mechanisms float free of the guarantees they keep. | New plate 1, *The contract*: seven promises, each with the boxes that keep it, what it assumes, what it does not cover, how a violation is caught, and where it is tested. |
+| F2 | R5 | The save path is never crash-tested step by step, and the sheet never shows what breaks if an ordering rule is reversed. | New plate 11, *Pull the plug*: nine crash points, each drawn as the state left behind, after recovery, and with the rule broken. |
+| F3 | R7 | Lost acknowledgement: as drawn, a commit retried after a lost “ok” is refused by the revision check and becomes a conflict with itself. | Commits carry a request id; a repeated id gets the first answer. Commit SQL, commit notes, crash point 5. |
+| F4 | R7 | Garbage collection races uploads: between put and commit, h3 is a block nothing points at. Nothing says why it survives. | Collection waits days and commits recheck. Commit notes, crash point 3, failure “GC meets a slow upload”. |
+| F5 | R7 | Metadata failover says “promote a replica” without the two rules that make it safe: acknowledge only after a replica has the commit, and fence the old primary. Without them saves vanish and entry numbers repeat. | Failure rewritten; crash point 4; journal note. |
+| F6 | R5 | The device never says when it saves its cursor. Saved before applying, a crash skips changes forever. | Crash point 9; journal note. |
+| F7 | R3 | Cursors can expire; the journal is not infinite. | Journal note; failure “A phone stays offline for three months”. |
+| F8 | R4 | The notification server’s `head` map is local. After a restart or a missed publish it would answer “no changes”. | Push spec loads heads from metadata and reloads on a gap; the long-poll timeout bounds the delay; crash point 7. |
+| F9 | R8 | Durability is asserted (“about 27 nines”), never computed; repair speed and independence are invisible. | New plate 9: a Markov estimate of nines against rebuild time for three schemes, one zone and two; a rack-placement figure. |
+| F10 | R9 | The checkers that test the guarantees get one line in the summary. | Plate 9 draws Pocket Watch’s checkers along one block’s life. |
+| F11 | R5 | Three trees: “a crash just means you plan again” is stated, not shown. | *Crash and restart* control re-plans from the trees mid-run. |
+| F12 | R4 | Plates don’t say which promise they keep. | “Keeps” chips on each plate header, linking to the contract. |
+| F13 | R6 | Break-it captions have no detection, the list is flat, and failures don’t map to promises. | Failures grouped; each caption gives what happens, how it is noticed, the rule and the promises kept; five new failures. |
+| F14 | R10 | New facts need sources. | Pocket Watch checkers, cross-zone window, 27 vs 12 nines, cursor reset, Cowling’s remark on bugs and operators: all cited. |
+| F15 | R1 | Cover: “How each sheet is drawn” omits the contract and crash testing; the parts bin lacks crash-safe ordering, idempotent retries and verification. | Cover and parts bin updated. |
+| F16 | R12 | The commit lane is called “Blocks” while the site plan says “Block service”. | Lane renamed. |
+| F17 | R5 | The store’s write path never says what happens when one node of a volume misses the write. | Write-path step and note. |
+| F18 | R4 | End-to-end integrity: the receiving device’s own hash check is not mentioned. | Blocks plate note. |
+| F19 | R3 | Atomicity is per file; a folder of files saved together is not atomic. | Stated as a limit of G2. |
+| F20 | R7 | A new device’s listing and its cursor must come from one snapshot, or a change can fall between them. | Journal note. |
+
+## Sheet 1, Dropbox: pass 2
+
+| # | Rubric | Finding | Resolution |
+| --- | --- | --- | --- |
+| F21 | R4 | The journal, store and trees plates keep G2 by the contract’s own list, but their headers did not say so. | Keeps chips added. |
+| F22 | R4 | The contract’s hand-kept “Tested in” lists had drifted from the crash points and failures. | Derived from them by `testsOf`, so they cannot drift. |
+| F23 | R3 | G1’s assumptions left out the second before a new block reaches the other zone. | Added to *Holds while*. |
+| F24 | R9, R14 | The cross-zone copy can fall behind with nothing failing, quietly voiding the one-second assumption. | New failure “The copy to the other zone falls behind”: an alarm on lag, the Cross-zone Verifier, and the rule that every bound is measured. |
+| F25 | R7 | A commit retried after its request id expired was unaccounted for. | Crash point 5: the three trees’ same-bytes rule still recognises the edit as its own. |
+| F26 | R5 | Re-encoding never said when the copies may go. | Store note: coded fragments are written and checked before any copy is deleted. |
+| F27 | R2 | G4’s “apply, then save the cursor” linked to the crash plate instead of the plate that states it. | Linked to the journal. |
+| F28 | R5 | The commit spec never performed the blocks-first check the plate relies on. | `block_index.lacks` before the transaction, answered with `need`. |
+| F29 | R7, R4 | The claim that a lost notification costs at most one timeout did not hold: a publish lost without a visible gap left the notification server answering “no changes” from a stale head until the next change. | The server rereads the head before it answers “no changes”; publishes come from a journal tailer; a head never moves back. Crash point 7, push notes and spec, G4 *Caught by*. |
+| F30 | R7, R15 | Collector against commit was a check-then-act race: a commit could check a block, the collector delete it, and the commit land naming nothing. An idempotent put of a doomed block did nothing to save it. The race was named, never drawn. | Deletion in two steps a day apart (mark, recheck, delete only if still marked); a put clears the mark; a commit treats a marked block as missing and starts over if its check is over a minute old; a partial scan deletes nothing. New figure on plate 4 draws three orders of events, including the broken one. G7 and failure “GC meets upload” rewritten. |
+| F31 | R3, R6, R14 | “Promote a replica” is unsafe with several replicas, and the shard’s behaviour with no replica to confirm was unstated. MySQL’s semi-synchronous replication falls back to asynchronous after a timeout. | Promote the replica furthest ahead; with no replica, refuse commits. Crash point 4, journal note, failover failure, new failure “No replica can confirm a commit”. Source added. |
+| F32 | R5 | Rename is atomic but not durable: after a power cut some file systems keep the rename but not the bytes, and the planner would upload the damage as an edit. | Flush, then rename, then advance Synced: crash point 8, G2, the trees note and failure 2. Source added. |
+| F33 | R7 | A file still being written while it uploads yields a version that never existed. | New failure “An app is still writing the file as it uploads”; G2 *Holds while*. |
+| F34 | R3 | Cursor expiry was blamed on trimming replaced entries, which never needs a reset. The real cause is dropping old deletion records. | Journal note and spec; the offline failure now also says why the reset merge is safe (the Synced tree). |
+
+## Sheet 1, Dropbox: pass 3
+
+Read each promise end to end, from mechanism to every way it can break, and checked R14 and R15
+across the sheet.
+
+| # | Rubric | Finding | Resolution |
+| --- | --- | --- | --- |
+| F35 | R15, R7 | A download checks nothing before it renames: an edit you save while it downloads is overwritten. | A download is a compare-and-swap: replace the file only if it still matches Synced. New failure, trees note, G3 *Kept by*. |
+| F36 | R9 | The sheet quotes Cowling on operator error but gives operators no defence. | New failure “An operator sends the wrong rack to be wiped”: drain before wipe, trash before reuse. |
+| F37 | R14 | Repair time is an input to the durability numbers but nothing watches it. | The disk failure’s *Noticed by* now includes an alarm when repairs fall behind. |
+
+Bounds on the sheet and how each is held (R14): long-poll timeout, enforced and followed by a
+check; cross-zone copy, measured; collector wait against commit deadline, both enforced; request
+ids kept a day, backed by the same-bytes rule; cursor lifetime, enforced by `reset`; replica
+confirmation, enforced by refusing commits; repair time, measured.
+
+Check-then-act gaps (R15): revision check and request ids, one transaction; put, hash check before
+the index row in one service; commit against collector, a mark on the shared row plus a wait;
+failover, fence then promote; long-poll, one server checks and parks the request in one step;
+upload, before-and-after check of the file; download, compare-and-swap against Synced.
+
+## Sheet 1, Dropbox: pass 4
+
+Proofread every passage changed in passes 2 and 3 against the rest of the sheet (site plan steps,
+crash points, failures, contract, specs), and walked each interleaving of the collector race,
+including a put and a delete reaching the same row at once: the conditional delete and the
+mark-clearing put are both compare-and-swaps on that row, so exactly one wins.
+
+| # | Rubric | Finding | Resolution |
+| --- | --- | --- | --- |
+| F38 | R10 | Two plate tags did not cover new material: the journal’s replication rules, and the trees plate’s flush and download check. | Tags now say these are a reconstruction and common practice. |
+
+Nothing significant remains for sheet 1. Verified at 390, 720 and 1280 px in light and dark: no
+console errors, no page overflow, no text under 13 px, every control at least 40 px tall, every
+in-page link resolves, and every crash point, failure and race ordering was driven to its end.
+
