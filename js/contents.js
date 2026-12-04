@@ -234,8 +234,8 @@ Book.nextSheet = sys => {
   const back = me ? c.reuses.filter(id => me.opens.includes(id)) : [];
   return `<div class="next-sheet"><p class="dim" style="margin:0">${c.ready ? 'Next system' : 'Next system, being drawn'}</p>` +
     `<h3 style="font-size:22px;margin:4px 0">${c.n}. ${esc(c.name)}</h3><p style="margin:0;max-width:62ch">${esc(c.q)}</p>` +
-    `<div class="row" style="margin-top:12px"><span class="dim">Opens</span>${c.opens.map(chip).join('')}</div>` +
-    (back.length ? `<div class="row" style="margin-top:8px"><span class="dim">Builds on</span>${back.map(chip).join('')}</div>` : '') +
+    `<div class="row" style="margin-top:12px"><span class="dim">Opens</span> ${c.opens.map(chip).join(' ')}</div>` +
+    (back.length ? `<div class="row" style="margin-top:8px"><span class="dim">Builds on</span> ${back.map(chip).join(' ')}</div>` : '') +
     (c.ready ? `<p style="margin:14px 0 0"><a class="btn primary" href="#${esc(c.id)}">Start ${esc(c.name)}</a></p>` : '') + '</div>';
 };
 

@@ -422,8 +422,9 @@ function renderEnd(ch, k) {
   const end = document.getElementById('lesson-end');
   if (!end) return;
   const L = lessonsOf(ch), prev = L[k - 1], next = L[k + 1], e = entryOf(ch.id);
-  const card = (s, kicker) => `<a class="next-card" href="#${esc(s.id)}" data-next><span class="nk">${kicker}</span>` +
-    `<span class="nt"><span class="ln" aria-hidden="true">${L.indexOf(s)}</span>${esc(s.label)}</span><span class="nd">${esc(titleOf(s.id))}</span></a>`;
+  // the spaces between the spans are for whoever reads the card as text (a screen reader, a search): grid and flex ignore them
+  const card = (s, kicker) => `<a class="next-card" href="#${esc(s.id)}" data-next><span class="nk">${kicker}</span> ` +
+    `<span class="nt"><span class="ln" aria-hidden="true">${L.indexOf(s)}</span> ${esc(s.label)}</span> <span class="nd">${esc(titleOf(s.id))}</span></a>`;
   let main;
   if (next) main = card(next, 'Next lesson');
   else {
@@ -433,9 +434,9 @@ function renderEnd(ch, k) {
     main = left.length
       ? card(left[0], left.length === 1 ? 'That was the last lesson. One is still unread:' : `That was the last lesson. ${left.length} are still unread, starting with:`)
       : nx && nx.ready
-        ? `<a class="next-card" href="#${esc(nx.id)}" data-next><span class="nk">You have finished ${esc(e.name || ch.title)}. Next system:</span>` +
-          `<span class="nt"><span class="ln" aria-hidden="true">${nx.n}</span>${esc(nx.name)}</span><span class="nd">${esc(nx.q)}</span></a>`
-        : `<div class="next-card"><span class="nk">That was the last lesson</span><span class="nt">You have finished ${esc(e.name || ch.title)}</span>` +
+        ? `<a class="next-card" href="#${esc(nx.id)}" data-next><span class="nk">You have finished ${esc(e.name || ch.title)}. Next system:</span> ` +
+          `<span class="nt"><span class="ln" aria-hidden="true">${nx.n}</span> ${esc(nx.name)}</span> <span class="nd">${esc(nx.q)}</span></a>`
+        : `<div class="next-card"><span class="nk">That was the last lesson</span> <span class="nt">You have finished ${esc(e.name || ch.title)}</span> ` +
           '<span class="nd">Every building block it opened is in the parts bin, with the systems where it comes back.</span></div>';
   }
   end.innerHTML = '<div class="wrap">' + main +
