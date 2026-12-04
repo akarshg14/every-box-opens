@@ -181,8 +181,9 @@ const tw = (t, size = 14, mono = false, weight = 400) => {
 /* ---------- view lifecycle ---------- */
 const live = new Set();
 const figs = new Set();
+const pausers = new Set();   // stop anything playing when its lesson is put away
 const onLeave = fn => live.add(fn);
-const leaveAll = () => { for (const fn of live) { try { fn(); } catch (e) { /* ignore */ } } live.clear(); figs.clear(); };
+const leaveAll = () => { for (const fn of live) { try { fn(); } catch (e) { /* ignore */ } } live.clear(); figs.clear(); pausers.clear(); };
 
 // A drawing that fills its host at real pixel size and redraws when the host resizes.
 function fig(host, draw, opt = {}) {
@@ -253,6 +254,7 @@ function stepper(host, steps, onStep, opt = {}) {
     if (e.key === 'ArrowLeft') { stop(); go(i - 1); e.preventDefault(); }
   });
   onLeave(stop);
+  pausers.add(stop);
   show();
   return {
     go, stop, get i() { return i; },
@@ -289,54 +291,228 @@ function token(svg, pts, cls = 'tok', ms = 750, r = 6) {
   requestAnimationFrame(tick);
 }
 
-// A detail callout like the ones on architectural drawings: plate number over sheet number.
+// A detail callout like the ones on architectural drawings: lesson number over system number.
 const bubble = (x, y, top, bottom, href, r = 17) =>
   `<a href="#${esc(href)}" class="bub" aria-label="Open detail ${esc(top)}">` +
   S.circle(x, y, r) + S.line(x - r, y, x + r, y) +
   S.text(x, y - r * 0.22, top, { 'text-anchor': 'middle' }) +
   S.text(x, y + r * 0.78, bottom, { 'text-anchor': 'middle' }) + '</a>';
 
-/* ---------- router ---------- */
+/* ---------- router: a course of systems, each read one lesson at a time ---------- */
 Book.toc = Book.toc || [];
 Book.reg = Book.reg || {};
-let current = null, waiting = null;
+let current = null, waiting = null, lesson = null, endIO = null, booted = false, linkAt = 0, opener = null;
+let endIn = false, dwell = 0;
+const pos = {}; // where the reader was in each lesson and page, restored by Back and Forward
 
 Book.register = ch => {
   Book.reg[ch.id] = ch;
   if (waiting === ch.id) { waiting = null; current = null; navigate(); }
 };
 
+// Progress is a convenience kept in this browser only; the course works the same without it.
+const PKEY = 'every-box-opens:progress';
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const prog = (() => { try { const v = JSON.parse(localStorage.getItem(PKEY) || '{}'); return isObj(v) ? v : {}; } catch (e) { return {}; } })();
+const saveProg = () => { try { localStorage.setItem(PKEY, JSON.stringify(prog)); } catch (e) { /* storage may be off */ } };
+const okId = v => typeof v === 'string' && /^[a-z0-9-]{1,60}$/.test(v);
+const progOf = id => {
+  const p = prog[id] = isObj(prog[id]) ? prog[id] : {};
+  p.done = Array.isArray(p.done) ? p.done.filter(okId) : [];
+  return p;
+};
+Book.progress = id => {
+  const p = isObj(prog[id]) ? prog[id] : {};
+  return { done: Array.isArray(p.done) ? p.done.filter(okId) : [], last: okId(p.last) ? p.last : null, n: Number.isInteger(p.n) ? p.n : 0 };
+};
+
 function parseHash() {
   let h = '';
   try { h = decodeURIComponent((location.hash || '').slice(1)); } catch (e) { h = ''; }
-  const ids = Book.toc.map(c => c.id);
-  const id = ids.find(i => h === i || h.startsWith(i + '-'));
-  if (!id) return { id: 'contents', anchor: h && h !== 'contents' ? h : null };
-  return { id, anchor: h !== id ? h : null };
+  if (h === 'parts' || h === 'contents-parts') return { id: 'parts', anchor: null };
+  const c = Book.toc.find(x => h === x.id || h.startsWith(x.id + '-'));
+  // a system still being drawn opens the course home at its place in the list
+  if (c && !c.ready) return { id: 'contents', anchor: 'stop-' + c.id };
+  if (!c) return { id: 'contents', anchor: h && h !== 'contents' ? h : null };
+  return { id: c.id, anchor: h !== c.id ? h : null };
 }
+
+const MARK = '<a class="mark" href="#contents" aria-label="Every Box Opens, course home">' +
+  '<svg viewBox="0 0 28 28" aria-hidden="true"><rect x="3.5" y="8.5" width="17" height="15" rx="1.5"/>' +
+  '<path d="M3.5 8.5 9 3.5h16l-4.5 5M20.5 8.5 25 3.5v15l-4.5 5"/></svg><span>Every Box Opens</span></a>';
+const lessonsOf = ch => ch.sections || [];
+const partsOf = ch => ch.parts || [['', lessonsOf(ch).map(s => s.id)]];
+const entryOf = id => Book.toc.find(c => c.id === id) || {};
+const titleOf = sid => { const el = document.getElementById(sid); const h = el && el.querySelector('h1, h2'); return h ? h.textContent.trim() : ''; };
+const partOf = (ch, sid) => (partsOf(ch).find(([, ids]) => ids.includes(sid)) || [''])[0];
+const docked = () => !!(window.matchMedia && matchMedia('(min-width: 1480px)').matches);
 
 function renderTop(id) {
   const top = document.getElementById('top');
   if (!top) return;
-  const ready = Book.toc.filter(c => c.ready);
-  const k = ready.findIndex(c => c.id === id);
   const ch = Book.reg[id];
-  let pager = '';
-  if (k >= 0) {
-    const prev = ready[k - 1], next = ready[k + 1];
-    pager = '<nav class="pager" aria-label="Sheets">' +
-      `<a href="#contents">Contents</a>` +
-      (prev ? `<a href="#${prev.id}">Sheet ${prev.n}</a>` : '') +
-      (next ? `<a href="#${next.id}">Sheet ${next.n}</a>` : '') + '</nav>';
+  if (ch && ch.sections) {
+    top.className = 'top';
+    top.innerHTML = `<div class="bar">${MARK}<div class="where"><span class="sys" id="lpart"></span><span class="lno" id="lno"></span></div>` +
+      '<button type="button" class="btn sm" id="outline-btn" aria-expanded="false" aria-controls="outline">Lessons</button></div>' +
+      '<div class="prog" aria-hidden="true">' + partsOf(ch).map(([, ids]) =>
+        `<span class="pp" style="flex-grow:${ids.length}">${ids.map(s => `<i data-s="${esc(s)}"></i>`).join('')}</span>`).join('') + '</div>';
+    return;
   }
-  const secs = ch && ch.sections ? '<nav class="secs" aria-label="On this sheet">' +
-    ch.sections.map(s => `<a href="#${esc(s.id)}">${esc(s.label)}</a>`).join('') + '</nav>' : '';
-  top.className = 'top' + (secs ? ' has-secs' : '');
-  top.innerHTML =
-    '<div class="bar"><a class="mark" href="#contents">' +
-    '<svg viewBox="0 0 28 28" aria-hidden="true"><rect x="3.5" y="8.5" width="17" height="15" rx="1.5"/>' +
-    '<path d="M3.5 8.5 9 3.5h16l-4.5 5M20.5 8.5 25 3.5v15l-4.5 5"/></svg>' +
-    '<span>Every Box Opens</span></a>' + pager + '</div>' + secs;
+  top.className = 'top';
+  top.innerHTML = `<div class="bar">${MARK}<nav class="pager" aria-label="Course">` +
+    (id === 'parts' ? '<a href="#contents">Course home</a>' : '<a href="#parts">Parts bin</a>') + '</nav></div>';
+}
+
+// The lesson a hash points into: a lesson's own id, or anything inside it (dropbox-plug-4, dropbox-contract-g5).
+function resolveLesson(ch, anchor) {
+  const L = lessonsOf(ch);
+  if (!anchor) return L[0].id;
+  let best = null;
+  for (const s of L) if ((anchor === s.id || anchor.startsWith(s.id + '-')) && (!best || s.id.length > best.length)) best = s.id;
+  if (best) return best;
+  const el = document.getElementById(anchor), sec = el && el.closest('section[id]');
+  return sec && L.some(s => s.id === sec.id) ? sec.id : L[0].id;
+}
+
+function renderOutline(ch) {
+  let ol = document.getElementById('outline');
+  if (!ol) {
+    ol = document.createElement('aside');
+    ol.id = 'outline'; ol.className = 'outline'; ol.setAttribute('aria-label', 'Lessons');
+    document.body.insertBefore(ol, document.getElementById('view'));
+  }
+  const L = lessonsOf(ch), e = entryOf(ch.id);
+  ol.innerHTML = `<div class="ol-h"><div><p class="dim">System ${e.n || ''} of ${Book.toc.length}</p><h2>${esc(e.name || ch.title)}</h2></div>` +
+    '<button type="button" class="btn sm ol-x" data-close>Close</button></div>' +
+    partsOf(ch).map(([pname, ids]) => (pname ? `<h3>${esc(pname)}</h3>` : '') + '<ol>' + ids.map(sid => {
+      const i = L.findIndex(s => s.id === sid), s = L[i];
+      return `<li><a href="#${esc(sid)}" data-s="${esc(sid)}"><span class="ln" aria-hidden="true">${i}</span>` +
+        `<span class="lt"><b>${esc(s.label)}</b><span>${esc(titleOf(sid))}</span></span><span class="vh rd"></span></a></li>`;
+    }).join('') + '</ol>').join('') +
+    '<p class="ol-f"><a class="btn sm" href="#contents">Course home</a><a class="btn sm" href="#parts">Parts bin</a></p>';
+}
+
+// The lesson list over the page: while it is open the page behind is out of reach, and closing it
+// returns focus to whatever opened it. Docked on a wide screen, it is simply always there.
+function setOutline(open, refocus) {
+  open = !!open && !docked();
+  const was = document.body.classList.contains('ol-open');
+  document.body.classList.toggle('ol-open', open);
+  for (const el of [document.getElementById('top'), document.getElementById('view'), document.querySelector('.foot')]) if (el) el.inert = open;
+  const btn = document.getElementById('outline-btn');
+  if (btn) btn.setAttribute('aria-expanded', String(open));
+  if (open && !was) {
+    opener = document.activeElement;
+    const ol = document.getElementById('outline');
+    const a = ol && (ol.querySelector('[aria-current=page]') || ol.querySelector('a'));
+    if (a) a.focus();
+  } else if (!open && was && refocus) {
+    const back = opener && opener !== document.body && document.contains(opener) && opener.getClientRects().length ? opener : btn;
+    if (back) back.focus({ preventScroll: true });
+  }
+  if (!open) opener = null;
+}
+
+function renderEnd(ch, k) {
+  const end = document.getElementById('lesson-end');
+  if (!end) return;
+  const L = lessonsOf(ch), prev = L[k - 1], next = L[k + 1], e = entryOf(ch.id);
+  const card = (s, kicker) => `<a class="next-card" href="#${esc(s.id)}" data-next><span class="nk">${kicker}</span>` +
+    `<span class="nt"><span class="ln" aria-hidden="true">${L.indexOf(s)}</span>${esc(s.label)}</span><span class="nd">${esc(titleOf(s.id))}</span></a>`;
+  let main;
+  if (next) main = card(next, 'Next lesson');
+  else {
+    // the end of the course is only "finished" when every lesson before it has been read
+    const done = new Set(progOf(ch.id).done), left = L.slice(1, -1).filter(s => !done.has(s.id));
+    main = left.length
+      ? card(left[0], left.length === 1 ? 'That was the last lesson. One is still unread:' : `That was the last lesson. ${left.length} are still unread, starting with:`)
+      : `<div class="next-card"><span class="nk">That was the last lesson</span><span class="nt">You have finished ${esc(e.name || ch.title)}</span>` +
+        '<span class="nd">Every building block it opened is in the parts bin, with the systems where it comes back.</span></div>';
+  }
+  end.innerHTML = '<div class="wrap">' + main +
+    '<div class="le-row">' + (prev ? `<a class="btn" href="#${esc(prev.id)}">Back: ${esc(prev.label)}</a>` : '') +
+    '<button type="button" class="btn" data-outline>All lessons</button>' +
+    (next ? '' : '<a class="btn primary" href="#contents">Course home</a><a class="btn" href="#parts">Parts bin</a>') + '</div></div>';
+}
+
+function paint(ch, k) {
+  const L = lessonsOf(ch), s = L[k], done = new Set(progOf(ch.id).done), e = entryOf(ch.id);
+  const lno = document.getElementById('lno'), part = document.getElementById('lpart');
+  const name = esc(e.name || ch.title), of = `${k} of ${L.length - 1}`;
+  // a phone has room for less: the system and lesson number above, the lesson's name below
+  if (lno) lno.innerHTML = k === 0 ? esc(s.label) : `<span class="wide">Lesson ${of}: </span>${esc(s.label)}`;
+  if (part) part.innerHTML = `<span class="wide">${name}: ${esc(partOf(ch, s.id))}</span><span class="narrow">${name}${k ? `, lesson ${of}` : ''}</span>`;
+  for (const i of document.querySelectorAll('.prog i')) i.className = i.dataset.s === s.id ? 'cur' : done.has(i.dataset.s) ? 'done' : '';
+  for (const a of document.querySelectorAll('#outline a[data-s]')) {
+    const read = done.has(a.dataset.s);
+    if (a.dataset.s === s.id) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    a.parentElement.classList.toggle('done', read);
+    const rd = a.querySelector('.rd');
+    if (rd) rd.textContent = read ? ', read' : '';
+  }
+  // a docked list keeps the current lesson in view
+  const ol = document.getElementById('outline'), cur = ol && ol.querySelector('[aria-current=page]');
+  if (cur && docked() && (cur.offsetTop < ol.scrollTop || cur.offsetTop + cur.offsetHeight > ol.scrollTop + ol.clientHeight))
+    ol.scrollTop = Math.max(0, cur.offsetTop - ol.clientHeight / 3);
+}
+
+function markDone(ch, sid) {
+  const P = progOf(ch.id);
+  if (P.done.includes(sid)) return;
+  P.done.push(sid); saveProg();
+  const k = lessonsOf(ch).findIndex(s => s.id === lesson);
+  if (k >= 0) paint(ch, k);
+}
+
+// A lesson counts as read once its end is in view after reading down to it; one that fits on the
+// screen counts after a while on it.
+function seen() {
+  const ch = Book.reg[current];
+  if (!endIn || !lesson || !ch || !ch.sections) return;
+  const max = document.documentElement.scrollHeight - window.innerHeight;
+  if (max > 40) { if (window.scrollY > Math.min(160, max / 2)) markDone(ch, lesson); return; }
+  if (!dwell) {
+    const l = lesson;
+    dwell = setTimeout(() => { dwell = 0; if (endIn && lesson === l && Book.reg[current]) markDone(Book.reg[current], l); }, 12000);
+  }
+}
+
+// Where a view opens: at an anchor inside it, back where the reader was (Back and Forward), or at the top.
+function place(key, sub, link) {
+  const el = sub && document.getElementById(sub);
+  const y = !el && !link && pos[key] != null ? pos[key] : null;
+  if (el) { requestAnimationFrame(() => requestAnimationFrame(() => scrollToId(sub))); return; }
+  window.scrollTo(0, y || 0);
+  if (y) requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, y)));
+}
+
+function focusHeading(root) {
+  const h = root && root.querySelector('h1, h2');
+  if (!h) return;
+  h.tabIndex = -1;
+  h.focus({ preventScroll: true });
+}
+
+function showLesson(ch, sid, anchor, link) {
+  const L = lessonsOf(ch);
+  const k = Math.max(0, L.findIndex(s => s.id === sid));
+  const changed = lesson !== L[k].id;
+  if (changed && lesson) pos[lesson] = window.scrollY;
+  lesson = L[k].id;
+  for (const s of L) { const el = document.getElementById(s.id); if (el) el.hidden = s.id !== lesson; }
+  if (changed) { for (const p of pausers) p(); clearTimeout(dwell); dwell = 0; }
+  const P = progOf(ch.id); P.last = lesson; P.n = k; saveProg();
+  renderEnd(ch, k);
+  paint(ch, k);
+  setOutline(false);
+  document.body.classList.remove('bar-away');
+  const e = entryOf(ch.id), name = e.name || ch.title;
+  document.title = k ? `${L[k].label}: ${name} | Every Box Opens` : `${name} | Every Box Opens`;
+  // keyboard and screen reader users follow the reader to the new lesson
+  if (changed && booted) focusHeading(document.getElementById(lesson));
+  place(lesson, anchor && anchor !== lesson ? anchor : null, link);
+  requestAnimationFrame(() => requestAnimationFrame(seen));
 }
 
 function scrollToId(anchor) {
@@ -346,38 +522,143 @@ function scrollToId(anchor) {
 }
 
 function load(entry) {
+  if (current) pos[lesson || current] = window.scrollY;
+  leaveAll();
+  current = null; lesson = null;
+  document.body.classList.remove('course');
+  setOutline(false);
+  const old = document.getElementById('outline');
+  if (old) old.remove();
   waiting = entry.id;
   const view = document.getElementById('view');
-  view.innerHTML = '<p class="band loading">Unrolling sheet ' + entry.n + '…</p>';
+  view.innerHTML = '<p class="band loading">Opening ' + esc(entry.name || 'system ' + entry.n) + '…</p>';
   if (document.querySelector(`script[data-ch="${entry.id}"]`)) return;
   const sc = document.createElement('script');
   sc.src = entry.file;
   sc.dataset.ch = entry.id;
-  sc.onerror = () => { view.innerHTML = '<p class="band loading">This sheet could not be loaded. Reload the page to try again.</p>'; };
+  sc.onerror = () => {
+    sc.remove();
+    if (waiting !== entry.id) return;
+    waiting = null;
+    view.innerHTML = '<p class="band loading">This system could not be loaded. <a href="#contents">Course home</a>, or reload the page to try again.</p>';
+  };
   document.body.appendChild(sc);
 }
 
 function navigate() {
   const { id, anchor } = parseHash();
-  if (id === current) { scrollToId(anchor); return; }
-  const target = id === 'contents' ? Book.contents : Book.reg[id];
+  const link = performance.now() - linkAt < 1000;
+  linkAt = 0;
+  const ch = Book.reg[id];
+  if (id === current) {
+    if (ch && ch.sections) showLesson(ch, resolveLesson(ch, anchor), anchor, link);
+    else place(current, anchor, link);
+    return;
+  }
+  const target = id === 'contents' ? Book.contents : id === 'parts' ? Book.parts : ch;
   if (!target) {
     const entry = Book.toc.find(c => c.id === id);
     if (entry && entry.ready && entry.file) load(entry);
     return;
   }
+  if (current) pos[lesson || current] = window.scrollY;
+  waiting = null;
   leaveAll();
-  current = id;
+  current = id; lesson = null;
+  const course = !!(ch && ch.sections);
+  document.body.classList.toggle('course', course);
+  setOutline(false);
+  const old = document.getElementById('outline');
+  if (old && !course) old.remove();
   renderTop(id);
   const view = document.getElementById('view');
   view.innerHTML = '';
   target.mount(view, Book.lib);
-  if (anchor) requestAnimationFrame(() => scrollToId(anchor));
-  else window.scrollTo(0, 0);
+  if (course) {
+    const end = document.createElement('nav');
+    end.id = 'lesson-end'; end.className = 'lesson-end band'; end.setAttribute('aria-label', 'Next lesson');
+    view.appendChild(end);
+    renderOutline(ch);
+    if ('IntersectionObserver' in window) {
+      endIO = new IntersectionObserver(es => { endIn = es[es.length - 1].isIntersecting; seen(); }, { threshold: 0.35 });
+      endIO.observe(end);
+      window.addEventListener('scroll', seen, { passive: true });
+      onLeave(() => {
+        if (endIO) endIO.disconnect();
+        endIO = null; endIn = false; clearTimeout(dwell); dwell = 0;
+        window.removeEventListener('scroll', seen);
+      });
+    }
+    showLesson(ch, resolveLesson(ch, anchor), anchor, link);
+  } else {
+    document.title = id === 'parts' ? 'The parts bin | Every Box Opens' : 'Every Box Opens';
+    if (booted) focusHeading(view);
+    place(id, anchor, link);
+  }
+  booted = true;
 }
+
+/* ---------- offline: the course kept on the device by sw.js ---------- */
+// Only as the top page, on https or this machine; never inside a frame that embeds the course.
+const canKeep = () => 'serviceWorker' in navigator && window.top === window &&
+  (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1');
+const installed = () => navigator.standalone === true || !!(window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+function keepOffline() {
+  if (!canKeep()) return;
+  navigator.serviceWorker.register('sw.js').catch(() => { /* the course still works online */ });
+  navigator.serviceWorker.addEventListener('message', e => { if (e.data === 'course-updated') offerUpdate(); });
+  document.addEventListener('visibilitychange', () => {
+    const sw = navigator.serviceWorker.controller;
+    if (document.visibilityState === 'visible' && sw) sw.postMessage('check');
+  });
+  if (installed() && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+}
+function offerUpdate() {
+  if (document.getElementById('upd')) return;
+  const t = document.createElement('div');
+  t.id = 'upd'; t.className = 'toast'; t.setAttribute('role', 'status');
+  t.innerHTML = '<p>A newer version of the course is ready.</p>' +
+    '<button type="button" class="btn sm primary" data-reload>Reload</button><button type="button" class="btn sm" data-later>Later</button>';
+  document.body.appendChild(t);
+}
+Book.offline = { canKeep, installed, saved: () => canKeep() && !!navigator.serviceWorker.controller };
 
 Book.start = () => {
   window.addEventListener('hashchange', navigate);
+  try { history.scrollRestoration = 'manual'; } catch (e) { /* the router places the page itself */ }
+  keepOffline();
+  // crossing the docking width closes a list that was sliding over the page
+  if (window.matchMedia) { const mq = matchMedia('(min-width: 1480px)'), f = () => setOutline(false); if (mq.addEventListener) mq.addEventListener('change', f); }
+  const scrim = document.createElement('div');
+  scrim.className = 'scrim'; scrim.dataset.close = '';
+  document.body.appendChild(scrim);
+  document.addEventListener('click', e => {
+    const t = e.target;
+    if (!(t instanceof Element)) return;
+    if (t.closest('[data-reload]')) { location.reload(); return; }
+    if (t.closest('[data-later]')) { const u = document.getElementById('upd'); if (u) u.remove(); return; }
+    if (t.closest('[data-outline], #outline-btn')) { setOutline(!document.body.classList.contains('ol-open')); return; }
+    if (t.closest('[data-close]')) { setOutline(false, true); return; }
+    if (t.closest('[data-next]') && lesson && Book.reg[current]) markDone(Book.reg[current], lesson);
+    const a = t.closest('a[href^="#"]');
+    if (a) {
+      linkAt = performance.now(); // a link opens its view at the top; Back and Forward return to where you were
+      // a link to the hash already showing changes nothing, so route it by hand
+      if (a.getAttribute('href') === location.hash) setTimeout(navigate, 0);
+    }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && document.body.classList.contains('ol-open')) setOutline(false, true);
+  });
+  // On a phone or tablet the course bar steps aside while you read down, and returns when you scroll up.
+  const narrow = window.matchMedia ? window.matchMedia('(max-width: 979px)') : { matches: false };
+  let lastY = window.scrollY;
+  window.addEventListener('scroll', () => {
+    const y = window.scrollY, dy = y - lastY;
+    if (Math.abs(dy) < 8 && y > 0) return;
+    lastY = y;
+    document.body.classList.toggle('bar-away', narrow.matches && dy > 0 && y > 140 && !document.body.classList.contains('ol-open'));
+  }, { passive: true });
   navigate();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { for (const f of figs) f(); });
 };

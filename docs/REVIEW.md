@@ -37,8 +37,9 @@ finding in the same change. A pass that finds nothing significant ends the loop 
 **Form**
 
 - **R12** Visual first: each new idea is a figure or an interaction; a note is at most two sentences.
-- **R13** Reads at 390, 720 and 1280 px, light and dark; nothing under 13 px; controls at least
-  40 px tall; no page-level overflow; no console errors.
+- **R13** Each lesson reads on its own at 390, 720 and 1280 px (light only, since the course
+  restructure); nothing under 13 px; controls at least 40 px tall; no page-level overflow; no
+  console errors; no "above" or "below" that points into another lesson.
 
 ## Sheet 1, Dropbox: pass 1
 

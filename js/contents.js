@@ -87,7 +87,7 @@ Book.blocks = [
 ];
 
 Book.toc = [
-  { id: 'dropbox', n: 1, name: 'Dropbox', ready: true, file: 'js/ch01-dropbox.js',
+  { id: 'dropbox', n: 1, name: 'Dropbox', ready: true, file: 'js/ch01-dropbox.js', lessons: 13, minutes: 60,
     q: 'Save a file on one laptop and see it on every other device within seconds, without re-sending bytes the server already has.',
     opens: ['content-addressing', 'chunking', 'crash-ordering', 'idempotency', 'journal', 'push', 'blob-packing', 'erasure-coding',
       'verification', 'three-way-merge'], reuses: [],
@@ -140,35 +140,69 @@ const where = id => {
   return null;
 };
 
+// The cover picture: a box with a detail bubble, opened into the layers inside it.
+function legend(L, host) {
+  const { S, icon, fig, bubble } = L;
+  fig(host, (s, W, H) => {
+    const narrow = W < 460;
+    const bw = narrow ? W - 40 : Math.min(170, W * 0.34), bh = 64;
+    const bx = narrow ? 20 : 18, by = narrow ? 22 : (H - bh) / 2;
+    let o = '';
+    o += S.rect(bx, by, bw, bh, { rx: 6, class: 'bx f' });
+    o += icon.disks(bx + 30, by + bh / 2, 30);
+    o += S.text(bx + 56, by + bh / 2 - 3, 'Block store', { class: 't-b' });
+    o += S.text(bx + 56, by + bh / 2 + 15, 'one box', { class: 't-dim t-s' });
+    // narrow: the bubble sits on the box's lower edge and drops straight into the panel below
+    const bubX = narrow ? bx + bw - 28 : bx + bw - 4, bubY = narrow ? by + bh : by - 2;
+    const px = narrow ? 20 : bx + bw + 44, py = narrow ? by + bh + 36 : 14;
+    const pw = narrow ? W - 40 : W - px - 16, ph = narrow ? H - py - 14 : H - 28;
+    o += narrow ? S.line(bubX, bubY + 17, bubX, py, { class: 'ln strong' })
+      : S.path(`M${bubX + 12} ${bubY + 10}C${bubX + 30} ${bubY + 20} ${px - 20} ${py + 10} ${px} ${py + 18}`, { class: 'ln strong' });
+    o += S.rect(px, py, pw, ph, { rx: 6, class: 'bx' });
+    let lx = px, ly = py, lw = pw, lh = ph;
+    for (const name of ['Zone', 'Cell', 'Disk']) {
+      lx += 10; ly += 24; lw -= 20; lh -= 34;
+      o += S.rect(lx, ly, lw, lh, { rx: 4, class: 'bx thin' });
+      o += S.text(lx + 8, ly - 7, name, { class: 't-s t-dim' });
+    }
+    const n = Math.max(3, Math.min(8, Math.floor((lw - 16) / 44)));
+    const cw = (lw - 16) / n;
+    for (let i = 0; i < n; i++) o += S.rect(lx + 8 + i * cw, ly + 10, cw - 4, Math.max(16, lh - 20), { rx: 2, class: i === 2 ? 'bx on' : 'bx f' });
+    o += S.text(lx + 8 + 2 * cw + (cw - 4) / 2, ly + 10 + Math.max(16, lh - 20) / 2 + 5, 'h3', { class: 't-m', 'text-anchor': 'middle' });
+    o += bubble(bubX, bubY, '7', '1', 'dropbox-store', 17);
+    s.innerHTML = o;
+  }, { height: w => w < 460 ? 290 : 210, label: 'A block store box with a detail bubble, opened into a zone, a cell, a disk and the blocks on it.' });
+}
+
+// Where a reader stands in one system: lessons read, and where to pick up.
+const standing = c => {
+  const p = Book.progress ? Book.progress(c.id) : { done: [], last: null, n: 0 };
+  const read = p.done.filter(id => id !== c.id + '-plan').length;
+  const started = !!p.last && (p.n > 0 || p.done.length > 0), finished = !!c.lessons && read >= c.lessons;
+  return { read, started, finished, href: started && !finished ? '#' + p.last : '#' + c.id, n: p.n };
+};
+
 Book.contents = {
   mount(root, L) {
-    const { esc, S, icon, fig, bubble } = L;
-    const toc = Book.toc;
-    const route = toc.map(c => `
-      <li class="stop${c.ready ? ' ready' : ''}">
-        <span class="bubble" aria-hidden="true"><b>${c.n}</b><b>${c.ready ? '✓' : ''}</b></span>
-        <div>
-          <h3>${c.ready ? `<a href="#${c.id}">${esc(c.name)}</a>` : esc(c.name)}
-            <span class="st">${c.ready ? 'Ready to read' : 'Planned'}</span></h3>
-          <p class="q">${esc(c.q)}</p>
-        </div>
-      </li>`).join('');
-
-    const head = toc.map(c => `<th scope="col" class="${c.ready ? 'red' : ''}"><a href="${c.ready ? '#' + c.id : '#contents-parts'}"
-      title="Sheet ${c.n}: ${esc(c.name)}"><span class="vt">${c.n}&nbsp;${esc(c.name.split(':')[0])}</span></a></th>`).join('');
-    const rows = Book.groups.map(([g, gname]) => {
-      const list = Book.blocks.filter(b => b[1] === g);
-      return `<tr class="grp"><th colspan="${toc.length + 1}" scope="rowgroup">${esc(gname)}</th></tr>` + list.map(([id, , name]) => {
-        const home = where(id);
-        const link = home && home.ready && home.at && home.at[id] ? `<a href="#${home.at[id]}">${esc(name)}</a>` : esc(name);
-        const cells = toc.map(c => {
-          const o = c.opens.includes(id), r = c.reuses.includes(id);
-          const lab = o ? `Opened in sheet ${c.n}` : r ? `Reused in sheet ${c.n}` : '';
-          return `<td class="${c.ready ? 'c-now' : ''}">${o ? `<span class="dot o" title="${lab}" aria-label="${lab}"></span>` :
-            r ? `<span class="dot r" title="${lab}" aria-label="${lab}"></span>` : ''}</td>`;
-        }).join('');
-        return `<tr><th scope="row" class="b">${link}</th>${cells}</tr>`;
-      }).join('');
+    const { esc } = L;
+    const toc = Book.toc, first = toc.find(c => c.ready), st = standing(first);
+    const go = st.finished ? `Read ${esc(first.name)} again` : !st.started ? `Start with ${esc(first.name)}`
+      : st.n ? `Continue ${esc(first.name)}, lesson ${st.n}` : `Continue ${esc(first.name)}`;
+    // on an iPhone or iPad, say how to keep the course for offline study, or that it is kept
+    const off = Book.offline || {}, ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const hint = off.installed && off.installed() ? (off.saved && off.saved() ? 'Saved on this device: the course opens without a connection.' : '')
+      : ios && off.canKeep && off.canKeep() ? 'To study offline, add the course to your Home Screen: tap Share, then Add to Home Screen.' : '';
+    const route = toc.map(c => {
+      if (!c.ready) return `
+      <li class="stop" id="stop-${c.id}"><span class="bubble" aria-hidden="true"><b>${c.n}</b><b></b></span>
+        <div><h3>${esc(c.name)}<span class="st">Being drawn</span></h3><p class="q">${esc(c.q)}</p></div></li>`;
+      const s = standing(c), pct = Math.round(100 * s.read / c.lessons);
+      return `
+      <li class="stop ready" id="stop-${c.id}"><span class="bubble" aria-hidden="true"><b>${c.n}</b><b>1</b></span>
+        <div><h3><a href="#${c.id}">${esc(c.name)}</a></h3><p class="q">${esc(c.q)}</p>
+          <div class="meta"><span class="meter" aria-hidden="true"><i style="width:${pct}%"></i></span>
+            <span class="dim">${s.read} of ${c.lessons} lessons read, about ${c.minutes} minutes in all</span>
+            <a class="btn sm primary" href="${s.href}">${s.finished ? 'Review' : s.started ? 'Continue' : 'Start'}</a></div></div></li>`;
     }).join('');
 
     root.innerHTML = `
@@ -176,44 +210,74 @@ Book.contents = {
   <div class="wrap cover">
     <div>
       <h1>Every Box Opens</h1>
-      <p class="thesis">System design as a set of drawings. Start from the whole system, then open any box until you could build what is inside it.</p>
-      <figure class="legend-fig">
-        <div id="cv-legend" role="presentation"></div>
-        <figcaption>Every box on a site plan carries a detail bubble: the top number is the detail, the bottom one the sheet. Detail 7 on sheet 1 opens Dropbox's block store, and inside it you keep opening until you reach bytes on a disk.</figcaption>
-      </figure>
-      <div class="go"><a class="btn primary" href="#dropbox">Start with sheet 1: Dropbox</a><a class="btn" href="#contents-parts">See the parts bin</a></div>
+      <p class="thesis">System design as a set of drawings. Start from the whole system, then open one box at a time until you could build what is inside it.</p>
+      <div class="go"><a class="btn primary" href="${st.href}">${go}</a><a class="btn" href="#contents-how">How the course works</a></div>
+      ${hint ? `<p class="hint">${hint}</p>` : ''}
     </div>
-    <div>
-      <h2 style="font-size:24px;margin-bottom:12px">Twelve systems, in reading order</h2>
-      <ol class="route">${route}</ol>
-    </div>
+    <figure class="legend-fig">
+      <div id="cv-legend" role="presentation"></div>
+      <figcaption>Every box on a site plan carries a detail bubble: the lesson that opens it, over the system’s number. Detail 7 of system 1 opens Dropbox’s block store, and inside it you keep opening until you reach bytes on a disk.</figcaption>
+    </figure>
   </div>
 </section>
-<section class="band" id="contents-parts">
+<section class="band" id="contents-route">
   <div class="wrap">
-    <h2>One parts bin for all twelve systems</h2>
-    <p class="lede">Each building block is opened once, in the first system that needs it, and reused after that. A carmine dot marks where a block is opened; a ring marks where it comes back.</p>
-    <div class="chips" style="margin:16px 0 8px"><span class="chip"><span class="dot o"></span>Opened here</span><span class="chip"><span class="dot r"></span>Reused here</span></div>
-    <div class="mx-wrap"><table class="mx"><thead><tr><th scope="col" class="b"><span class="dim">Building block</span></th>${head}</tr></thead><tbody>${rows}</tbody></table></div>
+    <h2>Twelve systems, in reading order</h2>
+    <p class="lede">Each system is a short course of its own: an overview, then one lesson per box. Later systems reuse the building blocks earlier ones opened.</p>
+    <ol class="route">${route}</ol>
   </div>
 </section>
-<section class="band" id="contents-how" style="border-top:1px solid var(--rule)">
+<section class="band" id="contents-how">
   <div class="wrap">
-    <h2>How each sheet is drawn</h2>
-    <p class="lede">Every chapter has the same six parts, so you always know where you are.</p>
-    <div class="how" style="margin-top:22px">
-      <div><h3>Site plan</h3><p>The whole system on one screen, with a request you can step through from start to finish.</p></div>
+    <h2>How each system is taught</h2>
+    <p class="lede">The same order every time, one lesson per screen, so you always know where you are and what comes next.</p>
+    <div class="how">
+      <div><h3>Overview</h3><p>The whole system on one screen, with a request you can step through from start to finish.</p></div>
       <div><h3>The contract</h3><p>What the system promises its users, and for each promise the boxes that keep it, what it assumes and how a breach is caught.</p></div>
-      <div><h3>Numbers</h3><p>The arithmetic that decides the design: what each tier is sized by, and how many machines that means.</p></div>
-      <div><h3>Details</h3><p>Each box opened: its data structures, messages and rules, at the depth you would need to build it.</p></div>
-      <div><h3>Break it</h3><p>Cut the power at every step of a write, then break one part at a time, and see which rule keeps each promise.</p></div>
-      <div><h3>Parts bin</h3><p>The building blocks you now own, what the real system adds, and the sources behind every fact.</p></div>
+      <div><h3>The numbers</h3><p>The arithmetic that decides the design: what each tier is sized by, and how many machines that means.</p></div>
+      <div><h3>The details</h3><p>Each box opened: its data structures, messages and rules, at the depth you would need to build it.</p></div>
+      <div><h3>Breaking it</h3><p>Cut the power at every step of a write, then break one part at a time, and see which rule keeps each promise.</p></div>
+      <div><h3>What you can build</h3><p>The building blocks you now own, what the real system adds, and the sources behind every fact.</p></div>
     </div>
-    <p style="margin-top:26px;max-width:72ch">Facts come from published papers, engineering blogs and public documentation, cited at the end of each sheet. Where a company has not published a detail, the plate carries a <span class="tag rec" style="margin:0">Reconstruction</span> tag: a design that works, not a claim about theirs.</p>
+    <p class="fine">Facts come from published papers, engineering blogs and public documentation, cited at the end of each system. Where a company has not published a detail, the lesson carries a <span class="tag rec" style="margin:0">Reconstruction</span> tag: a design that works, not a claim about theirs. Your place in each course is remembered in this browser only.</p>
+    <p class="row"><a class="btn" href="#parts">Open the parts bin</a><span class="dim">Every building block, and the system where it opens.</span></p>
   </div>
 </section>`;
+    legend(L, root.querySelector('#cv-legend'));
+  },
+};
 
-    // vertical column heads for the parts bin
+Book.parts = {
+  mount(root, L) {
+    const { esc } = L;
+    const toc = Book.toc;
+    const head = toc.map(c => `<th scope="col" class="${c.ready ? 'red' : ''}">${c.ready ? `<a href="#${c.id}" title="System ${c.n}: ${esc(c.name)}">` : `<span title="System ${c.n}: ${esc(c.name)}">`}` +
+      `<span class="vt">${c.n}&nbsp;${esc(c.name.split(':')[0])}</span>${c.ready ? '</a>' : '</span>'}</th>`).join('');
+    const rows = Book.groups.map(([g, gname]) => {
+      const list = Book.blocks.filter(b => b[1] === g);
+      return `<tr class="grp"><th colspan="${toc.length + 1}" scope="rowgroup"><span class="gn">${esc(gname)}</span></th></tr>` + list.map(([id, , name]) => {
+        const home = where(id);
+        const link = home && home.ready && home.at && home.at[id] ? `<a href="#${home.at[id]}">${esc(name)}</a>` : esc(name);
+        const cells = toc.map(c => {
+          const o = c.opens.includes(id), r = c.reuses.includes(id);
+          const lab = o ? `Opened in system ${c.n}` : r ? `Reused in system ${c.n}` : '';
+          return `<td class="${c.ready ? 'c-now' : ''}">${o ? `<span class="dot o" title="${lab}" aria-label="${lab}"></span>` :
+            r ? `<span class="dot r" title="${lab}" aria-label="${lab}"></span>` : ''}</td>`;
+        }).join('');
+        return `<tr><th scope="row" class="b">${link}</th>${cells}</tr>`;
+      }).join('');
+    }).join('');
+    root.innerHTML = `
+<section class="band" id="parts-bin">
+  <div class="wrap">
+    <h1 style="font-size:clamp(32px,4.4vw,44px)">The parts bin</h1>
+    <p class="lede">Each building block is opened once, in the first system that needs it, and reused after that. A carmine dot marks where a block is opened; a ring marks where it comes back. Opened blocks link to the lesson that explains them.</p>
+    <div class="chips" style="margin:16px 0 8px"><span class="chip"><span class="dot o"></span>Opened here</span><span class="chip"><span class="dot r"></span>Reused here</span></div>
+    <div class="mx-wrap"><table class="mx"><thead><tr><th scope="col" class="b"><span class="dim">Building block</span></th>${head}</tr></thead><tbody>${rows}</tbody></table></div>
+    <p style="margin-top:22px"><a class="btn" href="#contents">Course home</a></p>
+  </div>
+</section>`;
+    // vertical column heads
     for (const el of root.querySelectorAll('.vt')) {
       el.style.writingMode = 'vertical-rl';
       el.style.transform = 'rotate(180deg)';
@@ -221,41 +285,6 @@ Book.contents = {
       el.style.whiteSpace = 'nowrap';
       el.style.padding = '2px 0';
     }
-
-    // legend: a box with a detail bubble, opened into nested layers
-    fig(root.querySelector('#cv-legend'), (s, W, H) => {
-      const narrow = W < 460;
-      const bw = narrow ? W - 40 : Math.min(170, W * 0.34), bh = 64;
-      const bx = narrow ? 20 : 18, by = narrow ? 22 : (H - bh) / 2;
-      let o = '';
-      o += S.rect(bx, by, bw, bh, { rx: 6, class: 'bx f' });
-      o += icon.disks(bx + 30, by + bh / 2, 30);
-      o += S.text(bx + 56, by + bh / 2 - 3, 'Block store', { class: 't-b' });
-      o += S.text(bx + 56, by + bh / 2 + 15, 'one box', { class: 't-dim t-s' });
-      // narrow: the bubble sits on the box's lower edge and drops straight into the panel below
-      const bubX = narrow ? bx + bw - 28 : bx + bw - 4, bubY = narrow ? by + bh : by - 2;
-      // detail panel
-      const px = narrow ? 20 : bx + bw + 44, py = narrow ? by + bh + 36 : 14;
-      const pw = narrow ? W - 40 : W - px - 16, ph = narrow ? H - py - 14 : H - 28;
-      o += narrow ? S.line(bubX, bubY + 17, bubX, py, { class: 'ln strong' })
-        : S.path(`M${bubX + 12} ${bubY + 10}C${bubX + 30} ${bubY + 20} ${px - 20} ${py + 10} ${px} ${py + 18}`, { class: 'ln strong' });
-      o += S.rect(px, py, pw, ph, { rx: 6, class: 'bx' });
-      const layers = [['Zone', 0], ['Cell', 1], ['Disk', 2]];
-      let lx = px, ly = py, lw = pw, lh = ph;
-      for (const [name] of layers) {
-        lx += 10; ly += 24; lw -= 20; lh -= 34;
-        o += S.rect(lx, ly, lw, lh, { rx: 4, class: 'bx thin' });
-        o += S.text(lx + 8, ly - 7, name, { class: 't-s t-dim' });
-      }
-      const n = Math.max(3, Math.min(8, Math.floor((lw - 16) / 44)));
-      const cw = (lw - 16) / n;
-      for (let i = 0; i < n; i++) {
-        o += S.rect(lx + 8 + i * cw, ly + 10, cw - 4, Math.max(16, lh - 20), { rx: 2, class: i === 2 ? 'bx on' : 'bx f' });
-      }
-      o += S.text(lx + 8 + 2 * cw + (cw - 4) / 2, ly + 10 + Math.max(16, lh - 20) / 2 + 5, 'h3', { class: 't-m', 'text-anchor': 'middle' });
-      o += bubble(bubX, bubY, '7', '1', 'dropbox-store', 17);
-      s.innerHTML = o;
-    }, { height: w => w < 460 ? 290 : 190, label: 'A block store box with a detail bubble, opened into a zone, a cell, a disk and the blocks on it.' });
   },
 };
 })();

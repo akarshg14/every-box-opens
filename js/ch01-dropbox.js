@@ -278,24 +278,24 @@ const HTML = `
     <h1 class="s-title">Dropbox moves names, not files</h1>
     <p class="s-stand">When you save a file, your laptop cuts it into 4 MB blocks and names each block by its SHA-256 hash. After that, devices mostly trade lists of names through a numbered journal. A block crosses the network only when the other side does not have it yet.</p>
     <dl class="tblock">
-      <div><dt>Sheet</dt><dd>1 of 12</dd></div>
-      <div><dt>System</dt><dd>Dropbox file sync</dd></div>
+      <div><dt>System</dt><dd>1 of 12</dd></div>
+      <div><dt>Subject</dt><dd>Dropbox file sync</dd></div>
       <div><dt>Opens</dt><dd>10 building blocks</dd></div>
-      <div><dt>Reuses</dt><dd>None, first sheet</dd></div>
-      <div><dt>Plates</dt><dd>Site plan and 13 details</dd></div>
+      <div><dt>Reuses</dt><dd>None, first system</dd></div>
+      <div><dt>Lessons</dt><dd>An overview and 13 lessons</dd></div>
       <div><dt>Reading time</dt><dd>About 60 minutes</dd></div>
     </dl>
     <figure class="s-fig">
       <div id="db-plan"></div>
       <div id="db-plan-steps"></div>
-      <figcaption>Site plan. Step through one save from Laptop A to Laptop B, or tap a bubble to open that box. Each bubble names its detail plate, then this sheet.</figcaption>
+      <figcaption>Site plan. Step through one save from Laptop A to Laptop B. Each bubble names the lesson that opens its box, over this system’s number; tap one to jump there, or follow the lessons in order.</figcaption>
     </figure>
   </div>
 </section>
 
 <section class="plate band" id="dropbox-contract"><div class="wrap">
   ${plateHead(1, 'contract', 'Seven promises, and the machinery behind each',
-    'Start where an architect starts: with what the system promises its users. Pick a promise to see which boxes keep it, what it assumes and where it stops. Every plate below is tagged with the promises it keeps.',
+    'Start where an architect starts: with what the system promises its users. Pick a promise to see which boxes keep it, what it assumes and where it stops. Each lesson that opens a box is tagged with the promises it keeps.',
     { t: 'Our wording of what Dropbox’s design delivers, not a quote from its terms', rec: true })}
   <div class="pgrid">
     <figure>${PROM.map((p, i) => `<span class="anchor" id="dropbox-contract-g${i + 1}"></span>`).join('')}
@@ -609,7 +609,7 @@ on published(ns, new_head):
     <aside class="notes">
       <p><b>Block index:</b> hash → cell, bucket and checksum. Dropbox describes it as a sharded MySQL cluster.</p>
       <p><b>Bucket:</b> about 1 GB of blocks, the unit that gets replicated, moved and repaired. <b>Volume:</b> the set of storage nodes (OSDs) holding one bucket’s copies or fragments. The cell’s replication table maps one to the other.</p>
-      <p><b>Copies first, parity later.</b> New data is written as plain copies: fast, simple, easy to read. When a volume is almost full it is closed and erasure-coded, which cuts the disk overhead (next plate). The coded fragments are written and checked before any copy is deleted.</p>
+      <p><b>Copies first, parity later.</b> New data is written as plain copies: fast, simple, easy to read. When a volume is almost full it is closed and erasure-coded, which cuts the disk overhead (next lesson, <a href="#dropbox-parity">Parity</a>). The coded fragments are written and checked before any copy is deleted.</p>
       <p><b>Two zones.</b> Each zone holds every block; a daemon copies each new put to the other zone within a second, and Dropbox counts that second in its durability model.</p>
       <p><b>A failed put leaves no pointer.</b> If any node of the volume misses the write, no index row is written; the put is retried on another volume and the stray copies are cleaned up later (our reconstruction).</p>
       <p><span class="rl">Redline.</span> The index row is written only after the bytes are durable on every node of the volume. It is the same rule as the journal: data first, pointer second.</p>
@@ -797,7 +797,7 @@ decode: take any k surviving fragments,
 
 <section class="plate band" id="dropbox-summary"><div class="wrap">
   ${plateHead(13, 'summary', 'What you can build now',
-    'Ten building blocks came out of this sheet. Each one returns, unchanged in spirit, in later systems.', null)}
+    'Ten building blocks came out of this system. Each one returns, unchanged in spirit, in later systems.', null)}
   <div class="cards" id="db-cards"></div>
   <div class="pgrid even" style="margin-top:32px">
     <div>
@@ -808,7 +808,7 @@ decode: take any k surviving fragments,
         <li>Files on demand: placeholders that download only when opened.</li>
         <li>The sync engine, Nucleus, was rewritten in Rust and is tested with randomized simulations that check invariants like “no file without its parent”.</li>
         <li>Magic Pocket replaced Amazon S3 for Dropbox’s storage in 2016, and has since moved to SMR drives and a cheaper cold tier.</li>
-        <li>Cold data moves to a cheaper tier, and Pocket Watch’s checkers (plate 9) keep running against every tier, all the time.</li>
+        <li>Cold data moves to a cheaper tier, and Pocket Watch’s checkers (lesson 9, <a href="#dropbox-proof">Durability</a>) keep running against every tier, all the time.</li>
       </ul>
     </div>
     <div>
@@ -834,8 +834,8 @@ decode: take any k surviving fragments,
       </ul>
     </div>
   </div>
-  <div class="next-sheet"><p class="dim" style="margin:0">Next sheet</p><h3 style="font-size:22px;margin:4px 0">2. Web crawler</h3>
-    <p style="margin:0;max-width:62ch">Fetch billions of pages without fetching any twice or hammering any one site. It opens partitioning and consistent hashing, Bloom filters and politeness queues, and reuses this sheet’s content addressing and blob packing.</p></div>
+  <div class="next-sheet"><p class="dim" style="margin:0">Next system, being drawn</p><h3 style="font-size:22px;margin:4px 0">2. Web crawler</h3>
+    <p style="margin:0;max-width:62ch">Fetch billions of pages without fetching any twice or hammering any one site. It opens partitioning and consistent hashing, Bloom filters and politeness queues, and reuses Dropbox’s content addressing and blob packing.</p></div>
 </div></section>`;
 
 /* ============================================================ the site plan */
@@ -913,13 +913,17 @@ function drawPlan(s, W, H, o) {
     });
   }
   for (const k in B) {
-    const b = B[k], n = NODES[k];
-    if (!o.noBubbles) out += bubble(b.x + b.w / 2 - 3, b.y - b.h / 2 + 3, n.det, '1', n.href, tall ? 14 : 16);
+    const b = B[k], n = NODES[k], x = b.x + b.w / 2 - 3, y = b.y - b.h / 2 + 3;
+    // a 46 px square inside each bubble's link, so a fingertip need not land on the 28 px circle;
+    // bubbles sit at least 90 px apart, so no square reaches another
+    if (!o.noBubbles) out += bubble(x, y, n.det, '1', n.href, tall ? 14 : 16).replace('>', '>' + S.rect(x - 23, y - 23, 46, 46, { fill: 'transparent' }));
   }
+  // labels never take a tap meant for a bubble
   const label = (txt, at) => {
     const pw = tw(txt, 13, true, 500) + 18;
     const x = clamp(at[0] - pw / 2, 4, W - pw - 4), y = clamp(at[1] - 12, 4, H - 28);
-    return S.rect(x, y, pw, 24, { rx: 12, class: 'pill' }) + S.text(x + pw / 2, y + 16.5, txt, { class: 'pill-t', 'text-anchor': 'middle' });
+    return S.rect(x, y, pw, 24, { rx: 12, class: 'pill', 'pointer-events': 'none' }) +
+      S.text(x + pw / 2, y + 16.5, txt, { class: 'pill-t', 'text-anchor': 'middle', 'pointer-events': 'none' });
   };
   let path = null;
   if (o.edge) {
@@ -935,6 +939,12 @@ function drawPlan(s, W, H, o) {
   }
   s.innerHTML = out;
   if (path && o.animate !== false) token(s, path, 'tok', 800);
+  // the strip of the sheet this state is about, so a stepper can keep it on screen
+  const keys = [...(o.edge || []), ...(o.on || [])];
+  if (!keys.length) return null;
+  let y0 = H, y1 = 0;
+  for (const k of keys) { y0 = Math.min(y0, B[k].y - B[k].h / 2 - 20); y1 = Math.max(y1, B[k].y + B[k].h / 2 + (k === 'A' && o.blocks ? 34 : 8)); }
+  return [Math.max(0, y0), Math.min(H, y1)];
 }
 
 const PLAN_STEPS = [
@@ -950,12 +960,13 @@ const PLAN_STEPS = [
   { e: ['N', 'B'], msg: 'changes: true', st: 1, j: 1, cap: 'The notification service answers the request Laptop B has been holding open. The answer carries no data, only “something changed”.' },
   { e: ['B', 'M'], msg: 'list after 1041', st: 1, j: 1, cap: 'Laptop B asks for journal entries after its cursor, 1041, and gets exactly one: <code>/report.pdf = [h1 h2 h3]</code>.' },
   { e: ['BS', 'B'], msg: 'get h3', st: 1, j: 1, c: 1, cap: 'Laptop B already has <code>h1</code> and <code>h2</code> on disk, so it downloads only <code>h3</code>, writes the file, and moves its cursor to 1042.' },
-  { on: ['A', 'B'], st: 1, j: 1, c: 1, cap: 'Done. One 1.3 MB block crossed the network twice; everything else was a few hundred bytes of names. Every box you passed through has a detail plate below.', wait: [['N', 'B']] },
+  { on: ['A', 'B'], st: 1, j: 1, c: 1, cap: 'Done. One 1.3 MB block crossed the network twice; everything else was a few hundred bytes of names. Every box you passed through has a lesson of its own.', wait: [['N', 'B']] },
 ];
 
 function sitePlan(root) {
-  let cur = PLAN_STEPS[0], idx = 0, animate = false;
-  const F = fig(root.querySelector('#db-plan'), (s, W, H) => {
+  let cur = PLAN_STEPS[0], idx = 0, animate = false, focus = null, ready = false;
+  const host = root.querySelector('#db-plan'), stepsEl = root.querySelector('#db-plan-steps');
+  const F = fig(host, (s, W, H) => {
     const sub = {
       A: cur.blocks ? 'h1 h2 h3' : 'saves the file',
       B: cur.c ? 'cursor 1042' : 'cursor 1041',
@@ -963,13 +974,17 @@ function sitePlan(root) {
       ST: cur.st ? 'has h1 h2 h3' : 'has h1 h2',
     };
     if (W >= 640) { sub.BS = 'put and get by hash'; sub.N = 'holds long-polls'; }
-    drawPlan(s, W, H, {
+    focus = drawPlan(s, W, H, {
       edge: cur.e, msg: cur.msg, on: cur.on, wait: cur.wait, sub, animate,
       blocks: cur.blocks && idx < 7 ? [{ t: 'h1' }, { t: 'h2' }, { t: 'h3', hi: 1 }] : null,
     });
     animate = false;
   }, { height: w => w < 640 ? 600 : clamp(w * 0.46, 400, 470), label: 'Site plan of Dropbox: two laptops, a metadata service, a block service, a notification service and a block store, with one save travelling between them.' });
-  stepper(root.querySelector('#db-plan-steps'), PLAN_STEPS, (i, st) => { idx = i; cur = st; animate = true; F.redraw(); });
+  stepper(stepsEl, PLAN_STEPS, (i, st) => {
+    idx = i; cur = st; animate = true; F.redraw();
+    if (ready && focus) keepInView(host, stepsEl, ...focus);
+  });
+  ready = true;
 }
 
 /* ============================================================ numbers */
@@ -1059,14 +1074,17 @@ function contentHash(root) {
     const hy = dy + 70;
     const hx = i => pad + fw * (i + 0.5) / 3;
     const hw = Math.min(fw / 3 - 12, 170);
+    // on a phone the three hash boxes are too narrow for "h1: 32 bytes"
+    const hlab = i => tw(`h${i}: 32 bytes`, 13, true) <= hw - 8 ? `h${i}: 32 bytes` : `h${i}: 32 B`;
+    const sw = tw('SHA-256', 13);
     blocks.forEach((b, i) => {
       const cx = b.x + (b.w - 3) / 2, y0 = dy + 24;
       o += S.path(`M${cx} ${y0}C${cx} ${y0 + 22} ${hx(i)} ${hy - 30} ${hx(i)} ${hy - 6}`, { class: 'ln strong' });
       o += S.polygon(head(hx(i), hy - 4, Math.PI / 2, 8), { class: 'hd strong' });
-      const fromRight = cx > hx(i);   // label on the side the curve does not come from
-      o += S.text(hx(i) + (fromRight ? -7 : 7), hy - 12, 'SHA-256', { class: 't-s t-dim halo', 'text-anchor': fromRight ? 'end' : 'start' });
+      const fromRight = cx > hx(i);   // label on the side the curve does not come from, and inside the sheet
+      o += S.text(fromRight ? Math.max(hx(i) - 7, sw + 2) : Math.min(hx(i) + 7, W - sw - 2), hy - 12, 'SHA-256', { class: 't-s t-dim halo', 'text-anchor': fromRight ? 'end' : 'start' });
       o += S.rect(hx(i) - hw / 2, hy, hw, 28, { rx: 3, class: 'bx' });
-      o += S.text(hx(i), hy + 19, `h${i + 1}: 32 bytes`, { class: 't-m', 'text-anchor': 'middle' });
+      o += S.text(hx(i), hy + 19, hlab(i + 1), { class: 't-m', 'text-anchor': 'middle' });
     });
     // concatenate, then hash again
     const cy = hy + 76, cw = Math.min(fw, 3 * hw + 24);
@@ -1134,7 +1152,8 @@ function chunker(root) {
 }
 
 /* ============================================================ commit protocol */
-const LANES = [['A', 'Laptop A', 'laptop'], ['M', 'Metadata', 'db'], ['BS', 'Block service', 'server']];
+// [key, name, icon, short name for a lane too narrow for the full one]
+const LANES = [['A', 'Laptop A', 'laptop'], ['M', 'Metadata', 'db'], ['BS', 'Block service', 'server', 'Blocks']];
 const SEQ = {
   edit: [
     ['A', 'M', 'commit [h1 h2 h3] rev 41', 'Laptop A changed the end of <code>report.pdf</code>. It sends the path, the new block list, the revision it started from (rev 41) and a fresh request id.'],
@@ -1167,24 +1186,28 @@ const SEQ = {
     ['M', 'BS', 'have h1 h2 h3?', 'Metadata asks which exist.'],
     ['BS', 'M', 'all ✓', 'All three are stored already.'],
     ['M', 'M', 'journal 1044: rev 1', 'Metadata commits at once. The copy is a new name pointing at old blocks.'],
-    ['M', 'A', 'ok, rev 1', 'A 9.7 MB “upload” finished without sending a byte of content. That is safe here because the blocks were already in your own folders; the redline beside this plate covers other people’s blocks.'],
+    ['M', 'A', 'ok, rev 1', 'A 9.7 MB “upload” finished without sending a byte of content. That is safe here because the blocks were already in your own folders; the redline in this lesson covers other people’s blocks.'],
   ],
 };
 
 // A sequence diagram: one lane per actor, one message per row, a stepper below. A fifth field
 // marks a step that breaks a promise; it stays carmine once reached.
 function seqFig(root, { at, lanes, data, first, label }) {
-  let scen = first, idx = 0, anim = false;
-  const F = fig(root.querySelector('#' + at), (s, W, H) => {
+  let scen = first, idx = 0, anim = false, ready = false;
+  const host = root.querySelector('#' + at), stepsEl = root.querySelector(`#${at}-steps`);
+  const F = fig(host, (s, W, H) => {
     const list = data[scen], n = lanes.length;
     const m = n > 3 ? clamp(W * 0.1, 44, 110) : clamp(W * 0.13, 54, 130);
     const X = {};
     lanes.forEach(([k], i) => { X[k] = m + (W - 2 * m) * i / (n - 1); });
     const last = lanes[n - 1][0];
+    // names are centred on their lanes; on a phone, where two would touch, lanes use their short names
+    const nw = t => tw(t, 13, false, 600), gap = (W - 2 * m) / (n - 1);
+    const crowded = lanes.some(([, a], i) => i > 0 && (nw(a) + nw(lanes[i - 1][1])) / 2 + 6 > gap);
     let o = '', path = null;
-    for (const [k, name, ic] of lanes) {
+    for (const [k, name, ic, short] of lanes) {
       o += icon[ic](X[k], 22, 26, 'ic');
-      o += S.text(X[k], 56, name, { class: 't-b t-s', 'text-anchor': 'middle' });
+      o += S.text(X[k], 56, crowded && short ? short : name, { class: 't-b t-s', 'text-anchor': 'middle' });
       o += S.line(X[k], 66, X[k], H - 4, { class: 'ln dash' });
     }
     list.forEach(([f, t, msg, , bad], k) => {
@@ -1193,10 +1216,12 @@ function seqFig(root, { at, lanes, data, first, label }) {
       const tc = 't-m halo' + (hot ? ' t-hi' : ' t-dim') + (bad ? ' t-b' : '');
       const lw = tw(msg, 13, true);
       if (f === t) {
-        // a step inside one actor: its label goes right, unless that would leave the figure
-        const x = X[f], left = f === last || x + 12 + lw > W - 2;
+        // a step inside one actor: its label goes right of its box, or left; on a phone, where
+        // neither side has room, it sits above the box, clear of the row before
+        const x = X[f], right = f !== last && x + 12 + lw <= W - 2, left = x - 12 - lw >= 2;
         o += S.rect(x - 5, y - 12, 10, 24, { class: 'bx' + (hot ? ' on' : ' f') });
-        o += S.text(left ? x - 12 : x + 12, y + 5, msg, { class: tc, 'text-anchor': left ? 'end' : 'start' });
+        if (right || left) o += S.text(right ? x + 12 : x - 12, y + 5, msg, { class: tc, 'text-anchor': right ? 'start' : 'end' });
+        else o += S.text(clamp(x, lw / 2 + 2, W - lw / 2 - 2), y - 17, msg, { class: tc, 'text-anchor': 'middle' });
       } else {
         const x1 = X[f], x2 = X[t], dir = Math.sign(x2 - x1);
         o += S.line(x1, y, x2 - dir * 5, y, { class: 'ln ' + (hot ? 'on' : 'strong') });
@@ -1211,7 +1236,12 @@ function seqFig(root, { at, lanes, data, first, label }) {
     anim = false;
   }, { height: () => 94 + data[scen].length * 40, label });
   const steps = () => data[scen].map(x => ({ cap: x[3] }));
-  const st = stepper(root.querySelector(`#${at}-steps`), steps(), i => { idx = i; anim = true; F.redraw(); });
+  // the row of the current message, label included, stays above the stepper on a phone
+  const st = stepper(stepsEl, steps(), i => {
+    idx = i; anim = true; F.redraw();
+    if (ready) keepInView(host, stepsEl, 94 + i * 40 - 32, 94 + i * 40 + 16);
+  });
+  ready = true;
   root.querySelector(`#${at}-scen`).addEventListener('click', e => {
     const b = e.target.closest('[data-s]');
     if (!b) return;
@@ -1228,7 +1258,7 @@ function commitSeq(root) {
 /* ============================================================ the collector against a commit */
 // Laptop A put h3 a week ago and went offline before committing, so h3 is exactly what the
 // collector hunts: a stored block that no journal entry names. Three orders of the same events.
-const GC_LANES = [['A', 'Laptop A', 'laptop'], ['M', 'Metadata', 'db'], ['BS', 'Block service', 'server'], ['C', 'Collector', 'trash']];
+const GC_LANES = [['A', 'Laptop A', 'laptop'], ['M', 'Metadata', 'db'], ['BS', 'Block service', 'server', 'Blocks'], ['C', 'Collector', 'trash']];
 const GC_SEQ = {
   mark: [
     ['C', 'C', 'h3: unnamed 3 days', 'Laptop A put <code>h3</code> a week ago, then went offline before it could commit. The collector’s scan finds that no journal entry has named <code>h3</code> for three days.'],
@@ -1453,31 +1483,40 @@ function namespaces(root) {
 function pollFig(root) {
   const inp = root.querySelector('#db-poll-i'), vEl = root.querySelector('#db-poll-v');
   const T = 30, CH = 11.3;
-  const F = fig(root.querySelector('#db-poll'), (s, W) => {
-    const iv = +inp.value;
-    vEl.textContent = `every ${iv} s`;
-    const narrow = W < 600;
-    const x0 = narrow ? 8 : 150, x1 = narrow ? W - 8 : W - 150;
-    const X = t => x0 + (x1 - x0) * t / T;
-    const rowH = narrow ? 74 : 52, top = 34;
+  const rowsOf = iv => {
     const polls = [];
     for (let t = 0; t <= T + 1e-9; t += iv) polls.push(t);
     const seen = polls.find(t => t >= CH);
-    const rows = [
+    return { polls, seen, rows: [
       { n: 'Polling', a: `${polls.length} requests`, b: seen === undefined ? 'misses it' : `sees it after ${fmt(seen - CH, 1)} s` },
       { n: 'Long-poll', a: '2 requests', b: 'sees it at once' },
       { n: 'Server-sent events', a: '1 open stream', b: 'sees it at once' },
       { n: 'WebSocket', a: '1 open socket', b: 'at once, both ways' },
-    ];
+    ] };
+  };
+  // on a phone a row's name and its numbers share the line above it, or take a line each where they
+  // cannot; the widest numbers (a poll every second) decide, so dragging the slider never reflows it
+  const geo = W => {
+    const narrow = W < 600, x0 = narrow ? 8 : 150, x1 = narrow ? W - 8 : W - 150;
+    const stacked = narrow && rowsOf(1).rows.some(r => tw(r.n, 13, false, 600) + 16 + tw(`${r.a}, ${r.b}`, 13) > x1 - x0);
+    return { narrow, stacked, x0, x1, rowH: stacked ? 88 : narrow ? 74 : 52, off: stacked ? 48 : narrow ? 34 : 20 };
+  };
+  const F = fig(root.querySelector('#db-poll'), (s, W) => {
+    const iv = +inp.value;
+    vEl.textContent = `every ${iv} s`;
+    const { narrow, stacked, x0, x1, rowH, off } = geo(W), top = 34;
+    const X = t => x0 + (x1 - x0) * t / T;
+    const { polls, seen, rows } = rowsOf(iv);
     let o = '';
     o += S.line(X(CH), top - 16, X(CH), top + rows.length * rowH - 8, { class: 'ln on' });
     const cl = 'change at 11.3 s', cw = tw(cl, 13);
     o += S.text(clamp(X(CH), x0 + cw / 2, x1 - cw / 2), top - 20, cl, { class: 't-s t-hi', 'text-anchor': 'middle' });
     rows.forEach((r, i) => {
-      const y = top + i * rowH + (narrow ? 34 : 20);
+      const y = top + i * rowH + off;
       if (narrow) {
-        o += S.text(x0, y - 16, r.n, { class: 't-b t-s' });
-        o += S.text(x1, y - 16, `${r.a}, ${r.b}`, { class: 't-s ' + (i === 0 ? 't-hi' : 't-dim'), 'text-anchor': 'end' });
+        const d = `${r.a}, ${r.b}`, dc = 't-s ' + (i === 0 ? 't-hi' : 't-dim');
+        o += S.text(x0, y - (stacked ? 39 : 16), r.n, { class: 't-b t-s' });
+        o += stacked ? S.text(x0, y - 21, d, { class: dc }) : S.text(x1, y - 16, d, { class: dc, 'text-anchor': 'end' });
       } else {
         o += S.text(x0 - 12, y + 5, r.n, { class: 't-b t-s', 'text-anchor': 'end' });
         o += S.text(x1 + 12, y - 3, r.a, { class: 't-s' });
@@ -1502,7 +1541,7 @@ function pollFig(root) {
       o += S.text(X(t), ay + 13, t + ' s', { class: 't-s t-dim', 'text-anchor': t === 0 ? 'start' : t === 30 ? 'end' : 'middle' });
     }
     s.innerHTML = o;
-  }, { height: w => (w < 600 ? 74 : 52) * 4 + 34 + 26, label: 'Timeline of polling, long-polling, server-sent events and WebSockets around one change.' });
+  }, { height: w => geo(w).rowH * 4 + 34 + 26, label: 'Timeline of polling, long-polling, server-sent events and WebSockets around one change.' });
   inp.addEventListener('input', () => F.redraw());
 }
 
@@ -1558,10 +1597,13 @@ const READ = [
   { hl: ['blk'], cap: 'Check the checksum and the hash before returning anything. A mismatch means the disk rotted the data: read another copy, and repair this one.' },
 ];
 const ST_TALL = [224, 252, 164, 176], ST_GAP = 36;
+// the panel each highlight sits in: two zones, the cell, the storage node, the extent
+const ST_PANEL = { fe: 0, idx: 0, cell: 0, xz: 0, master: 1, rt: 1, vol: 1, osd: 1, ext: 2, tail: 3, blk: 3 };
 
 function store(root) {
-  let mode = 'write', hl = WRITE[0].hl;
-  const F = fig(root.querySelector('#db-st'), (s, W, H) => {
+  let mode = 'write', hl = WRITE[0].hl, panels = [], ready = false;
+  const host = root.querySelector('#db-st'), stepsEl = root.querySelector('#db-st-steps');
+  const F = fig(host, (s, W, H) => {
     const on = k => hl.includes(k);
     const tall = W < 720;
     let P;
@@ -1573,6 +1615,7 @@ function store(root) {
       P = [{ x: 1, y: 1, w: pw, h: ph }, { x: pw + g + 1, y: 1, w: pw, h: ph },
         { x: pw + g + 1, y: ph + g + 1, w: pw, h: ph }, { x: 1, y: ph + g + 1, w: pw, h: ph }];
     }
+    panels = P;
     let frames = '', o = '';
     const titles = ['Block store: two zones', 'Cell 6 in the West zone', 'OSD 17: one storage node', 'Inside bucket 881’s extent'];
     P.forEach((p, i) => {
@@ -1613,8 +1656,11 @@ function store(root) {
       o += S.rect(left, top, 96, 26, { rx: 3, class: 'bx' + (on('master') ? ' on' : ' f') });
       o += S.text(left + 48, top + 18, 'master', { class: 't-s', 'text-anchor': 'middle' });
       o += S.text(left + 106, top + 18, 'tracks buckets and repair', { class: 't-s t-dim' });
-      const rows = [['bucket', 'volume', 'OSDs', 'state'], ['881', '12', '17 44 63 91', 'open'], ['512', '7', '05 22 38 70…', 'closed, coded']];
-      const colx = [0, 58, 116, 220];
+      // on a phone the table's columns close up, and bucket 512's long cells shorten to fit the panel
+      const room = p.w - 15, wide = 220 + tw('closed, coded', 13, true) <= room;
+      const colx = wide ? [0, 58, 116, 220] : [0, 50, 100, 194];
+      const rows = [['bucket', 'volume', 'OSDs', 'state'], ['881', '12', '17 44 63 91', 'open'],
+        ['512', '7', wide ? '05 22 38 70…' : '05 22 38…', wide || 194 + tw('closed, coded', 13, true) <= room ? 'closed, coded' : 'coded']];
       const ty = top + 50;
       rows.forEach((r, k) => {
         if (k === 1 && on('rt')) o += S.rect(left - 4, ty + k * 20 - 15, Math.min(320, p.w - 16), 21, { rx: 3, class: 'bx on' });
@@ -1692,7 +1738,14 @@ function store(root) {
     src.forEach((r, i) => { if (r) { z += zoom(r, P[i + 1], sides[i]); rings += ring(r); } });
     s.innerHTML = frames + z + o + rings;   // magnifier lines run under the drawing, rings on top
   }, { height: w => w < 720 ? ST_TALL.reduce((a, b) => a + b, 0) + 3 * ST_GAP + 2 : clamp(w * 0.75, 560, 640), label: 'Magic Pocket magnified four times: two zones, one cell, one storage node, and the blocks inside one extent.' });
-  const st = stepper(root.querySelector('#db-st-steps'), WRITE, (i, x) => { hl = x.hl; F.redraw(); });
+  const st = stepper(stepsEl, WRITE, (i, x) => {
+    hl = x.hl; F.redraw();
+    // on a phone the four panels stack 900 px tall: keep the one holding this step's newest highlight on screen
+    const prev = i ? (mode === 'write' ? WRITE : READ)[i - 1].hl : [], fresh = x.hl.filter(k => !prev.includes(k));
+    const p = panels[ST_PANEL[(fresh.length ? fresh : x.hl).slice(-1)[0]]];
+    if (ready && p) keepInView(host, stepsEl, p.y, p.y + p.h);
+  });
+  ready = true;
   root.querySelector('#db-st-path').addEventListener('click', e => {
     const b = e.target.closest('[data-p]');
     if (!b) return;
@@ -1959,12 +2012,32 @@ function hashHook(root) {
   const onHash = () => { let h = ''; try { h = decodeURIComponent(location.hash); } catch (e) { /* ignore */ } pick(h); };
   window.addEventListener('hashchange', onHash);
   onLeave(() => window.removeEventListener('hashchange', onHash));
-  // the same link clicked twice changes no hash, so clicks pick too
-  root.addEventListener('click', e => { const a = e.target.closest('a[href^="#dropbox-"]'); if (a) pick(a.getAttribute('href')); });
+  // the same link clicked twice changes no hash, so clicks pick too; root is the course's lasting
+  // <main>, so the listener goes when the sheet does, or every visit would add one more
+  const onClick = e => { const a = e.target.closest('a[href^="#dropbox-"]'); if (a) pick(a.getAttribute('href')); };
+  root.addEventListener('click', onClick);
+  onLeave(() => root.removeEventListener('click', onClick));
   onHash();
 }
 const toFig = (root, sel) => {
   if (window.innerWidth < 980) root.querySelector(sel).scrollIntoView({ behavior: L.reduced() ? 'auto' : 'smooth', block: 'start' });
+};
+// On a phone a stepper rides along the bottom of its figure. When a step lights up a strip of the
+// drawing (y0..y1 inside host) that sits behind the stepper or above the screen, scroll just far
+// enough to show it. Only while the stepper is stuck and on screen, so a playing figure never pulls
+// the page back to itself once the reader has scrolled away.
+const keepInView = (host, steps, y0, y1) => {
+  if (!host.offsetWidth || getComputedStyle(steps).position !== 'sticky') return;
+  const st = steps.getBoundingClientRect();
+  if (st.bottom <= 0 || st.top >= innerHeight) return;
+  const r = host.getBoundingClientRect(), a = r.top + y0, b = r.top + y1;
+  const bar = document.getElementById('top'), barH = bar ? bar.offsetHeight : 0;
+  const top = (bar ? Math.max(0, bar.getBoundingClientRect().bottom) : 0) + 8, bottom = Math.min(innerHeight, st.top) - 8;
+  if (a >= top && b <= bottom) return;
+  // above: scroll up, leaving room for the course bar, which comes back as the page scrolls up;
+  // taller than the gap: show its top; below: scroll down just enough
+  const dy = a < top ? a - barH - 8 : b - a > bottom - top ? a - top : b - bottom;
+  window.scrollBy({ top: dy, behavior: L.reduced() ? 'auto' : 'smooth' });
 };
 
 /* ============================================================ the contract */
@@ -1974,12 +2047,12 @@ function contract(root) {
   const F = fig(root.querySelector('#db-ct'), (s, W, H) => {
     drawPlan(s, W, H, { ...PROM[cur].o, sub: W >= 640 ? BR_SUB : null, animate: false });
   }, { height: w => w < 640 ? 520 : clamp(w * 0.5, 360, 440),
-    label: 'The site plan with the boxes and paths that keep the chosen promise highlighted. Each bubble opens that box’s plate.' });
+    label: 'The site plan with the boxes and paths that keep the chosen promise highlighted. Each bubble opens that box’s lesson.' });
   const show = () => {
     const p = PROM[cur];
     card.innerHTML = `<h3><span class="cn">G${cur + 1}</span>${p.name}</h3><p class="ct-line">${p.line}</p>
       <dl class="ct">
-        <dt>Kept by</dt><dd><ul class="kept">${p.kept.map(([t, h]) => `<li><a href="#${h}"><span class="pn" aria-label="Plate ${PLATE_N[h]}">${PLATE_N[h]}</span>${t}</a></li>`).join('')}</ul></dd>
+        <dt>Kept by</dt><dd><ul class="kept">${p.kept.map(([t, h]) => `<li><a href="#${h}"><span class="pn" aria-label="Lesson ${PLATE_N[h]}">${PLATE_N[h]}</span>${t}</a></li>`).join('')}</ul></dd>
         <dt>Holds while</dt><dd>${p.holds}</dd>
         <dt>Not promised</dt><dd>${p.not}</dd>
         <dt>Caught by</dt><dd>${p.caught}</dd>
@@ -2045,9 +2118,13 @@ function plug(root) {
     o += S.line(mid, 6, mid, ty + 14, { class: 'ln dash' });
     o += S.text((X(0) + X(5)) / 2, 16, 'Laptop A saves', { class: 't-s t-dim', 'text-anchor': 'middle' });
     o += S.text((X(6) + X(8)) / 2, 16, W < 560 ? 'B catches up' : 'Laptop B catches up', { class: 't-s t-dim', 'text-anchor': 'middle' });
+    // each moment's hit area is a 48 px band reaching halfway to its neighbours (26 px at most), so
+    // a tap never lands on the wrong number; on a phone the list of crash points is the large target
+    const half = Math.min((x1 - x0) / 16, 26);
     CRASH.forEach((c, i) => {
       const x = X(i), on = i === cur;
-      o += `<g class="hit" data-c="${i}">` + S.circle(x, ty, 20, { fill: 'transparent' }) +
+      const l = i > 0 ? x - half : Math.max(0, x - 26), r = i < CRASH.length - 1 ? x + half : Math.min(W, x + 26);
+      o += `<g class="hit" data-c="${i}">` + S.rect(l, ty - 24, r - l, 48, { fill: 'transparent' }) +
         S.circle(x, ty, 13, { class: 'bx' + (on ? ' on' : ' f') }) +
         S.text(x, ty + 5, String(i + 1), { class: 't-s t-b' + (on ? ' t-hi' : ''), 'text-anchor': 'middle' }) + '</g>';
     });
@@ -2120,7 +2197,7 @@ const dur = h => h < 23.5 ? `${n1(h)} hour${n1(h) === '1' ? '' : 's'}` : `${n1(h
 function durability(root) {
   const segEl = root.querySelector('#db-du-s'), afrIn = root.querySelector('#db-du-afr'), repIn = root.querySelector('#db-du-rep');
   const out = root.querySelector('#db-du-out'), tbl = root.querySelector('#db-du-tbl'), host = root.querySelector('#db-du');
-  let sc = 1, hov = null;
+  let sc = 1, hov = null, held = null;   // hov: the crosshair, as a fraction of the chart's width
   const hoursOf = v => 720 ** (v / 100);   // the slider runs from 1 hour to 30 days on a log scale
   const F = fig(host, (s, W, H) => {
     const [, n, m] = SCHEMES[sc], afr = +afrIn.value / 100, hNow = hoursOf(+repIn.value);
@@ -2167,7 +2244,7 @@ function durability(root) {
       o += S.circle(cx, y, 5, { class: 'dot ' + d });
     }
     if (hov !== null) {   // crosshair and tooltip
-      const hx = clamp(hov, x0, x1), h = Hx(hx), v1 = f1(h), v2 = f2(h);
+      const hx = clamp(hov * W, x0, x1), h = Hx(hx), v1 = f1(h), v2 = f2(h);
       o += S.line(hx, pt, hx, H - pb, { class: 'xhair' });
       o += S.circle(hx, Y(v1), 4, { class: 'dot d1' }) + S.circle(hx, Y(v2), 4, { class: 'dot d2' });
       const L3 = [`Rebuild in ${dur(h)}`, `one zone: ${fmt(v1, 1)} nines`, `two zones: ${fmt(v2, 1)} nines`];
@@ -2181,10 +2258,14 @@ function durability(root) {
     s.innerHTML = o;
   }, { height: w => w < 560 ? 290 : 330,
     label: 'Chart of nines of durability against the time to rebuild a lost fragment, for one zone and for two zones, with Dropbox’s claimed 12 and modelled 27 nines marked.' });
-  const move = e => { const r = host.getBoundingClientRect(); hov = e.clientX - r.left; F.redraw(); };
+  // A mouse shows the readout while it hovers. A finger cannot hover: a tap or a sideways drag puts the
+  // readout under it, and it stays when the finger lifts. An up-and-down swipe scrolls the page
+  // (touch-action: pan-y); the browser then cancels the pointer, and the readout goes back where it was.
+  const move = e => { const r = host.getBoundingClientRect(); hov = (e.clientX - r.left) / r.width; F.redraw(); };
+  host.addEventListener('pointerdown', e => { held = hov; move(e); });
   host.addEventListener('pointermove', move);
-  host.addEventListener('pointerdown', move);
-  host.addEventListener('pointerleave', () => { hov = null; F.redraw(); });
+  host.addEventListener('pointercancel', () => { hov = held; F.redraw(); });
+  host.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { hov = null; F.redraw(); } });
   root.querySelector('#db-du-key').innerHTML = '<span><i class="sw s1"></i>One zone</span><span><i class="sw s2"></i>Two zones</span>' +
     '<span><i class="sw thr"></i>Dropbox’s public claim, 12 nines, and its own model, about 27</span>';
   const update = () => {
@@ -2286,8 +2367,8 @@ function checkers(root) {
       if (narrow) {
         o += S.text(x0, y - 15, name, { class: 't-s t-b' });
         o += S.text(x0 + tw(name, 13, false, 600) + 8, y - 15, what, { class: 't-s t-dim' });
-      } else {
-        o += S.text(x0 - 16, y - 3, name, { class: 't-s t-b', 'text-anchor': 'end' });
+      } else {   // 17 px apart, so the two lines' text boxes clear each other at any width
+        o += S.text(x0 - 16, y - 4, name, { class: 't-s t-b', 'text-anchor': 'end' });
         o += S.text(x0 - 16, y + 13, what, { class: 't-s t-dim', 'text-anchor': 'end' });
       }
       const a = i === 4 ? X(6) : X(0), b = i === 4 ? X(7) : X(6);
@@ -2366,14 +2447,22 @@ function cards(root) {
 
 Book.register({
   id: 'dropbox', n: 1, title: 'Dropbox moves names, not files',
+  // One lesson per plate, numbered as the plates are; the site plan is the overview, lesson 0.
   sections: [
-    { id: 'dropbox-plan', label: 'Site plan' }, { id: 'dropbox-contract', label: '1 Contract' },
-    { id: 'dropbox-numbers', label: '2 Numbers' }, { id: 'dropbox-blocks', label: '3 Blocks' },
-    { id: 'dropbox-commit', label: '4 Commit' }, { id: 'dropbox-journal', label: '5 Journal' },
-    { id: 'dropbox-push', label: '6 Push' }, { id: 'dropbox-store', label: '7 Block store' },
-    { id: 'dropbox-parity', label: '8 Parity' }, { id: 'dropbox-proof', label: '9 Durability' },
-    { id: 'dropbox-trees', label: '10 Three trees' }, { id: 'dropbox-plug', label: '11 Pull the plug' },
-    { id: 'dropbox-break', label: '12 Break a part' }, { id: 'dropbox-summary', label: '13 Parts bin' },
+    { id: 'dropbox-plan', label: 'Overview' }, { id: 'dropbox-contract', label: 'The contract' },
+    { id: 'dropbox-numbers', label: 'The numbers' }, { id: 'dropbox-blocks', label: 'Blocks' },
+    { id: 'dropbox-commit', label: 'Commit' }, { id: 'dropbox-journal', label: 'Journal' },
+    { id: 'dropbox-push', label: 'Push' }, { id: 'dropbox-store', label: 'Block store' },
+    { id: 'dropbox-parity', label: 'Parity' }, { id: 'dropbox-proof', label: 'Durability' },
+    { id: 'dropbox-trees', label: 'Three trees' }, { id: 'dropbox-plug', label: 'Pull the plug' },
+    { id: 'dropbox-break', label: 'Break a part' }, { id: 'dropbox-summary', label: 'What you can build' },
+  ],
+  parts: [
+    ['The whole system', ['dropbox-plan', 'dropbox-contract', 'dropbox-numbers']],
+    ['One save, step by step', ['dropbox-blocks', 'dropbox-commit', 'dropbox-journal', 'dropbox-push']],
+    ['Keeping bytes safe', ['dropbox-store', 'dropbox-parity', 'dropbox-proof']],
+    ['When things go wrong', ['dropbox-trees', 'dropbox-plug', 'dropbox-break']],
+    ['Wrap-up', ['dropbox-summary']],
   ],
   mount(root) {
     root.innerHTML = HTML;
