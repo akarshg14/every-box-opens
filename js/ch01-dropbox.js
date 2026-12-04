@@ -834,8 +834,7 @@ decode: take any k surviving fragments,
       </ul>
     </div>
   </div>
-  <div class="next-sheet"><p class="dim" style="margin:0">Next system, being drawn</p><h3 style="font-size:22px;margin:4px 0">2. Web crawler</h3>
-    <p style="margin:0;max-width:62ch">Fetch billions of pages without fetching any twice or hammering any one site. It opens partitioning and consistent hashing, Bloom filters and politeness queues, and reuses Dropbox’s content addressing and blob packing.</p></div>
+  ${Book.nextSheet('dropbox')}
 </div></section>`;
 
 /* ============================================================ the site plan */
@@ -925,12 +924,36 @@ function drawPlan(s, W, H, o) {
     return S.rect(x, y, pw, 24, { rx: 12, class: 'pill', 'pointer-events': 'none' }) +
       S.text(x + pw / 2, y + 16.5, txt, { class: 'pill-t', 'text-anchor': 'middle', 'pointer-events': 'none' });
   };
+  // an edge's label sits on the edge, as near its middle as it can while clear of every box, the bubble
+  // on its corner and the blocks under Laptop A; between close boxes it moves off the line a little
+  const keepOut = Object.keys(B).map(k => { const b = B[k];
+    return [b.x - b.w / 2 - 4, b.y - b.h / 2 - 17, b.x + b.w / 2 + 17, b.y + b.h / 2 + (k === 'A' && o.blocks ? 34 : 4)]; });
+  const along = (pts, f) => {
+    const seg = pts.slice(1).map((p, i) => Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1])), len = seg.reduce((a, b) => a + b, 0);
+    let d = f * len;
+    for (let i = 0; i < seg.length; i++) {
+      if (d <= seg[i] || i === seg.length - 1) { const u = seg[i] ? Math.min(1, d / seg[i]) : 0; return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * u, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * u]; }
+      d -= seg[i];
+    }
+    return pts[0];
+  };
+  const spot = (txt, pts) => {
+    const pw = tw(txt, 13, true, 500) + 18, tries = [];
+    for (const f of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74]) for (const dx of [0, -40, 40, -80, 80]) for (const dy of [0, -30, 30, -60, 60])
+      tries.push({ c: along(pts, f), dx, dy, cost: Math.abs(f - 0.5) * 200 + Math.abs(dx) + Math.abs(dy) * 1.2 });
+    tries.sort((a, b) => a.cost - b.cost);
+    for (const t of tries) {
+      const cx = t.c[0] + t.dx, cy = t.c[1] + t.dy, x = clamp(cx - pw / 2, 4, W - pw - 4), y = clamp(cy - 12, 4, H - 28);
+      if (keepOut.every(k => x + pw < k[0] || x > k[2] || y + 24 < k[1] || y > k[3])) return [cx, cy];
+    }
+    return along(pts, 0.5);
+  };
   let path = null;
   if (o.edge) {
     const key = EDGES.find(e => same(o.edge, e[0], e[1]));
     const rt = geo[key[0] + '-' + key[1]];
     path = o.edge[0] === key[0] ? rt.pts : rt.pts.slice().reverse();
-    if (o.msg) out += label(o.msg, rt.mid);
+    if (o.msg) out += label(o.msg, spot(o.msg, rt.pts));
   }
   if (o.pill) {
     // below the box, or above it when the box sits low on the sheet, clearing the bubble on its top edge
@@ -1570,12 +1593,14 @@ function herdFig(root) {
     const spike = N / 0.2;
     o += S.rect(X(0), Y(spike), Math.max(5, X(0.2) - X(0)), Y(1) - Y(spike), { class: 'bx on', style: J ? 'opacity:.45' : null });
     const y1 = Math.max(Y(spike) + 4, pt + 12);
-    o += S.text(X(0) + 12, y1, `${J ? 'without the delay' : 'all at once'}: ${short(spike)} calls a second`, { class: 't-s t-hi halo' });
+    const fit = (room, ...ts) => ts.find(t => tw(t, 13) <= room) || ts[ts.length - 1];
+    o += S.text(X(0) + 12, y1, fit(W - pr - X(0) - 12, `${J ? 'without the delay' : 'all at once'}: ${short(spike)} calls a second`,
+      `${J ? 'without the delay' : 'all at once'}: ${short(spike)} a second`, `${J ? 'no delay' : 'at once'}: ${short(spike)}/s`), { class: 't-s t-hi halo' });
     if (J) {
       const rate = N / J;
       o += S.rect(X(0), Y(rate), X(J) - X(0), Y(1) - Y(rate), { class: 'bx f' });
       o += S.line(X(0), Y(rate), X(J), Y(rate), { class: 'ln strong' });
-      const t = `spread over ${J} s: ${short(rate)} calls a second`, w = tw(t, 13);
+      const t = fit(W - pl - pr, `spread over ${J} s: ${short(rate)} calls a second`, `spread over ${J} s: ${short(rate)} a second`, `over ${J} s: ${short(rate)}/s`), w = tw(t, 13);
       const y2 = Math.min(Math.max(Y(rate) - 8, y1 + 20), H - pb - 6);
       o += S.text(clamp(X(J / 2), pl + w / 2, W - pr - w / 2), y2, t, { class: 't-s t-b halo', 'text-anchor': 'middle' });
     }
@@ -2453,9 +2478,9 @@ function cards(root) {
   const me = Book.toc.find(c => c.id === 'dropbox');
   const name = id => (Book.blocks.find(b => b[0] === id) || [id, '', id])[2];
   root.querySelector('#db-cards').innerHTML = me.opens.map(id => {
-    const later = Book.toc.filter(c => (c.reuses || []).includes(id));
+    const later = Book.laterChips(id, 'dropbox');
     return `<div class="card"><h3><a href="#${me.at[id]}">${esc(name(id))}</a></h3><p>${esc(INV[id] || '')}</p>` +
-      `<p class="later">${later.length ? 'Comes back in ' + later.map(c => `<span class="chip"><b class="cn">${c.n}</b>${esc(c.name.split(':')[0])}</span>`).join(' ') : 'Specific to sync clients, for now'}</p></div>`;
+      `<p class="later">${later ? 'Comes back in ' + later : 'Specific to sync clients, for now'}</p></div>`;
   }).join('');
 }
 

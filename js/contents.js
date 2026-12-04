@@ -211,6 +211,33 @@ const where = id => {
   for (const c of Book.toc) if (c.opens.includes(id)) return c;
   return null;
 };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// Links between systems, for every sheet: a block's name, where it is explained, which later systems
+// bring it back, and the box that ends a sheet with the next system. A sheet written before the
+// system it points to gets the right link once that system is written.
+Book.blockName = id => (Book.blocks.find(b => b[0] === id) || [id, '', id])[2];
+Book.blockHref = id => {
+  const c = where(id);
+  return !c ? '#parts' : c.ready && c.at && c.at[id] ? '#' + c.at[id] : '#' + c.id;
+};
+Book.blockLink = (id, text) => `<a href="${Book.blockHref(id)}">${esc(text || Book.blockName(id))}</a>`;
+Book.laterChips = (id, sys) => {
+  const me = Book.toc.find(c => c.id === sys), n = me ? me.n : 0;
+  return Book.toc.filter(c => c.n > n && c.reuses.includes(id))
+    .map(c => `<span class="chip"><b class="cn">${c.n}</b>${esc(c.name.split(':')[0])}</span>`).join(' ');
+};
+Book.nextSheet = sys => {
+  const k = Book.toc.findIndex(c => c.id === sys), me = Book.toc[k], c = Book.toc[k + 1];
+  if (!c) return '';
+  const chip = id => `<span class="chip">${esc(Book.blockName(id))}</span>`;
+  const back = me ? c.reuses.filter(id => me.opens.includes(id)) : [];
+  return `<div class="next-sheet"><p class="dim" style="margin:0">${c.ready ? 'Next system' : 'Next system, being drawn'}</p>` +
+    `<h3 style="font-size:22px;margin:4px 0">${c.n}. ${esc(c.name)}</h3><p style="margin:0;max-width:62ch">${esc(c.q)}</p>` +
+    `<div class="row" style="margin-top:12px"><span class="dim">Opens</span>${c.opens.map(chip).join('')}</div>` +
+    (back.length ? `<div class="row" style="margin-top:8px"><span class="dim">Builds on</span>${back.map(chip).join('')}</div>` : '') +
+    (c.ready ? `<p style="margin:14px 0 0"><a class="btn primary" href="#${esc(c.id)}">Start ${esc(c.name)}</a></p>` : '') + '</div>';
+};
 
 // The cover picture: a box with a detail bubble, opened into the layers inside it.
 function legend(L, host) {
@@ -251,15 +278,17 @@ const standing = c => {
   const p = Book.progress ? Book.progress(c.id) : { done: [], last: null, n: 0 };
   const read = p.done.filter(id => id !== c.id + '-plan').length;
   const started = !!p.last && (p.n > 0 || p.done.length > 0), finished = !!c.lessons && read >= c.lessons;
-  return { read, started, finished, href: started && !finished ? '#' + p.last : '#' + c.id, n: p.n };
+  return { read, started, finished, href: started && !finished ? '#' + p.last : '#' + c.id, n: p.n, t: p.t || 0 };
 };
 
 Book.contents = {
   mount(root, L) {
     const { esc } = L;
-    const toc = Book.toc, first = toc.find(c => c.ready), st = standing(first);
-    const go = st.finished ? `Read ${esc(first.name)} again` : !st.started ? `Start with ${esc(first.name)}`
-      : st.n ? `Continue ${esc(first.name)}, lesson ${st.n}` : `Continue ${esc(first.name)}`;
+    const toc = Book.toc, ready = toc.filter(c => c.ready), S = new Map(ready.map(c => [c, standing(c)]));
+    const open = ready.filter(c => S.get(c).started && !S.get(c).finished).sort((a, b) => S.get(b).t - S.get(a).t)[0];
+    const cur = open || ready.find(c => !S.get(c).started) || ready[0], st = S.get(cur), nm = esc(cur.name);
+    const go = st.finished ? `Read ${nm} again` : !st.started ? (cur === ready[0] ? `Start with ${nm}` : `Start ${nm}`)
+      : st.n ? `Continue ${nm}, lesson ${st.n}` : `Continue ${nm}`;
     // on an iPhone or iPad, say how to keep the course for offline study, or that it is kept
     const off = Book.offline || {}, ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const hint = off.installed && off.installed() ? (off.saved && off.saved() ? 'Saved on this device: the course opens without a connection.' : '')

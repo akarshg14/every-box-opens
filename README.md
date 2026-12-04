@@ -80,9 +80,14 @@ stop on the course home.
    short label) and `parts` (lessons grouped under headings for the lesson list and progress bar).
    Anchors are plain `#name-part` hashes. Each lesson must read on its own: link to another lesson
    by name instead of saying "above" or "below".
-3. Every block a sheet `opens` gets a plate; every fact gets a source on the sheet; anything not
+3. Link between systems with the helpers in `js/contents.js`, never with hard-coded numbers or anchors:
+   `Book.blockLink(id)` (where a block is explained; until its system is written, its stop on the course home),
+   `Book.laterChips(id, sys)` (the later systems that bring a block back) and `Book.nextSheet(sys)` (the box that
+   ends a sheet, with a Start button once the next system is written). The title block says
+   `${Book.toc.length}`, not a number.
+4. Every block a sheet `opens` gets a plate; every fact gets a source on the sheet; anything not
    published by the company carries a reconstruction tag.
-4. State the sheet's contract (G1 … Gn) and test it: every crash point and failure names the
+5. State the sheet's contract (G1 … Gn) and test it: every crash point and failure names the
    promises it keeps, and the contract derives its *Tested in* lists from them. Review the sheet
    against the rubric in `docs/REVIEW.md` until a pass finds nothing significant.
 

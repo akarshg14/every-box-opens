@@ -326,7 +326,8 @@ const progOf = id => {
 };
 Book.progress = id => {
   const p = isObj(prog[id]) ? prog[id] : {};
-  return { done: Array.isArray(p.done) ? p.done.filter(okId) : [], last: okId(p.last) ? p.last : null, n: Number.isInteger(p.n) ? p.n : 0 };
+  return { done: Array.isArray(p.done) ? p.done.filter(okId) : [], last: okId(p.last) ? p.last : null, n: Number.isInteger(p.n) ? p.n : 0,
+    t: Number.isFinite(p.t) ? p.t : 0 };
 };
 
 function parseHash() {
@@ -428,10 +429,14 @@ function renderEnd(ch, k) {
   else {
     // the end of the course is only "finished" when every lesson before it has been read
     const done = new Set(progOf(ch.id).done), left = L.slice(1, -1).filter(s => !done.has(s.id));
+    const nx = Book.toc[Book.toc.findIndex(c => c.id === ch.id) + 1];
     main = left.length
       ? card(left[0], left.length === 1 ? 'That was the last lesson. One is still unread:' : `That was the last lesson. ${left.length} are still unread, starting with:`)
-      : `<div class="next-card"><span class="nk">That was the last lesson</span><span class="nt">You have finished ${esc(e.name || ch.title)}</span>` +
-        '<span class="nd">Every building block it opened is in the parts bin, with the systems where it comes back.</span></div>';
+      : nx && nx.ready
+        ? `<a class="next-card" href="#${esc(nx.id)}" data-next><span class="nk">You have finished ${esc(e.name || ch.title)}. Next system:</span>` +
+          `<span class="nt"><span class="ln" aria-hidden="true">${nx.n}</span>${esc(nx.name)}</span><span class="nd">${esc(nx.q)}</span></a>`
+        : `<div class="next-card"><span class="nk">That was the last lesson</span><span class="nt">You have finished ${esc(e.name || ch.title)}</span>` +
+          '<span class="nd">Every building block it opened is in the parts bin, with the systems where it comes back.</span></div>';
   }
   end.innerHTML = '<div class="wrap">' + main +
     '<div class="le-row">' + (prev ? `<a class="btn" href="#${esc(prev.id)}">Back: ${esc(prev.label)}</a>` : '') +
@@ -505,7 +510,7 @@ function showLesson(ch, sid, anchor, link) {
   lesson = L[k].id;
   for (const s of L) { const el = document.getElementById(s.id); if (el) el.hidden = s.id !== lesson; }
   if (changed) { for (const p of pausers) p(); clearTimeout(dwell); dwell = 0; }
-  const P = progOf(ch.id); P.last = lesson; P.n = k; saveProg();
+  const P = progOf(ch.id); P.last = lesson; P.n = k; P.t = Date.now(); saveProg();
   renderEnd(ch, k);
   paint(ch, k);
   setOutline(false);

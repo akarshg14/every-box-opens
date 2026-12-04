@@ -149,9 +149,6 @@ body.ol-open .scrim{display:block}
 a.btn{display:inline-flex;align-items:center;text-decoration:none}
 @media(pointer:coarse){
   .btn.sm,.pager a{min-height:44px}
-  input[type=range]{height:44px}
-  p.keeps{row-gap:14px}
-  a.gk::after,.ct a.chip::after{inset:-7px -2px}
   body.ol-open{overflow:hidden}
 }
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
@@ -490,6 +487,9 @@ ul.plain li:first-child{border-top:1px solid var(--rule)}
 /* touch: these come last so no later rule of the same weight shrinks a target below a fingertip */
 @media(pointer:coarse){
   ul.kept a,details.tv summary{min-height:44px}
+  input[type=range]{height:44px}
+  p.keeps{row-gap:14px}
+  a.gk::after,.ct a.chip::after{inset:-7px -2px}
   ul.kept{gap:8px}
   .seg{gap:8px}
   /* a summary card opens its lesson from anywhere on the card, not only its 27 px title */
