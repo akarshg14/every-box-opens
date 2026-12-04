@@ -278,7 +278,7 @@ const HTML = `
     <h1 class="s-title">Dropbox moves names, not files</h1>
     <p class="s-stand">When you save a file, your laptop cuts it into 4 MB blocks and names each block by its SHA-256 hash. After that, devices mostly trade lists of names through a numbered journal. A block crosses the network only when the other side does not have it yet.</p>
     <dl class="tblock">
-      <div><dt>System</dt><dd>1 of 12</dd></div>
+      <div><dt>System</dt><dd>1 of ${Book.toc.length}</dd></div>
       <div><dt>Subject</dt><dd>Dropbox file sync</dd></div>
       <div><dt>Opens</dt><dd>10 building blocks</dd></div>
       <div><dt>Reuses</dt><dd>None, first system</dd></div>
@@ -892,7 +892,7 @@ function drawPlan(s, W, H, o) {
     out += S.rect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h, { rx: 6, class: 'bx f' + (on ? ' on' : '') + (dead ? ' off' : '') });
     if (tall) {
       out += icon[n.ic](b.x, b.y - 16, 24, 'ic' + (on ? ' on' : ''));
-      out += S.text(b.x, b.y + 13, n.short, { class: 't-b t-s', 'text-anchor': 'middle' });
+      out += S.text(b.x, b.y + 12, n.short, { class: 't-b t-s', 'text-anchor': 'middle' });   // 17 px above the sub-label
       if (o.sub && o.sub[k]) out += S.text(b.x, b.y + 29, o.sub[k], { class: 't-s t-dim', 'text-anchor': 'middle' });
     } else {
       out += icon[n.ic](b.x - b.w / 2 + 26, b.y, 30, 'ic' + (on ? ' on' : ''));
@@ -939,12 +939,13 @@ function drawPlan(s, W, H, o) {
   }
   s.innerHTML = out;
   if (path && o.animate !== false) token(s, path, 'tok', 800);
-  // the strip of the sheet this state is about, so a stepper can keep it on screen
+  // the strip of the sheet this state is about, so a stepper can keep it on screen: its boxes (and the
+  // blocks under Laptop A), then the same with room for the bubbles above and some air below
   const keys = [...(o.edge || []), ...(o.on || [])];
   if (!keys.length) return null;
-  let y0 = H, y1 = 0;
-  for (const k of keys) { y0 = Math.min(y0, B[k].y - B[k].h / 2 - 20); y1 = Math.max(y1, B[k].y + B[k].h / 2 + (k === 'A' && o.blocks ? 34 : 8)); }
-  return [Math.max(0, y0), Math.min(H, y1)];
+  let c0 = H, c1 = 0;
+  for (const k of keys) { c0 = Math.min(c0, B[k].y - B[k].h / 2); c1 = Math.max(c1, B[k].y + B[k].h / 2 + (k === 'A' && o.blocks ? 30 : 0)); }
+  return [Math.max(0, c0 - 20), Math.min(H, c1 + 8), c0, c1];
 }
 
 const PLAN_STEPS = [
@@ -1062,13 +1063,16 @@ function contentHash(root) {
     // one label style for every box: the longest that fits them all
     const labs = ['block ', ''].map(p => blocks.map(b => p + (b.i + 1))).find(ls => ls.every((t, i) => tw(t, 13) <= blocks[i].w - 12)) || [];
     const dy = fy + 46;
+    // dimension lines, as on a drawing: each block's size in bytes. On a phone the last block is narrower
+    // than its number, so a number gives way to the left rather than run into the next one
+    const dim = blocks.map(b => { const t = fmt(b.n), w = tw(t, 13, true); return { t, w, c: clamp(b.x + (b.w - 3) / 2, w / 2 + 1, W - w / 2 - 1) }; });
+    for (let i = dim.length - 2; i >= 0; i--) dim[i].c = Math.min(dim[i].c, dim[i + 1].c - (dim[i].w + dim[i + 1].w) / 2 - 10);
     for (const b of blocks) {
       o += S.rect(b.x, fy, b.w - 3, 34, { class: 'bx f' });
       if (labs[b.i]) o += S.text(b.x + (b.w - 3) / 2, fy + 22, labs[b.i], { 'text-anchor': 'middle', class: 't-s' });
-      // dimension line, as on a drawing: the block's size in bytes
-      const x1 = b.x + 1, x2 = b.x + b.w - 4, t = fmt(b.n), w = tw(t, 13, true);
+      const x1 = b.x + 1, x2 = b.x + b.w - 4;
       o += S.line(x1, dy, x2, dy, { class: 'ln' }) + S.line(x1, dy - 4, x1, dy + 4, { class: 'ln' }) + S.line(x2, dy - 4, x2, dy + 4, { class: 'ln' });
-      o += S.text(clamp((x1 + x2) / 2, w / 2 + 1, W - w / 2 - 1), dy + 17, t, { class: 't-m t-dim', 'text-anchor': 'middle' });
+      o += S.text(dim[b.i].c, dy + 17, dim[b.i].t, { class: 't-m t-dim', 'text-anchor': 'middle' });
     }
     // per-block hashes
     const hy = dy + 70;
@@ -1514,9 +1518,11 @@ function pollFig(root) {
     rows.forEach((r, i) => {
       const y = top + i * rowH + off;
       if (narrow) {
-        const d = `${r.a}, ${r.b}`, dc = 't-s ' + (i === 0 ? 't-hi' : 't-dim');
-        o += S.text(x0, y - (stacked ? 39 : 16), r.n, { class: 't-b t-s' });
-        o += stacked ? S.text(x0, y - 21, d, { class: dc }) : S.text(x1, y - 16, d, { class: dc, 'text-anchor': 'end' });
+        // the red change line runs through these lines of text: a halo keeps it off the letters
+        const d = `${r.a}, ${r.b}`, dc = 't-s halo ' + (i === 0 ? 't-hi' : 't-dim');
+        // the last line sits 21 px up, clear of the WebSocket's message mark (y - 17 to y - 8)
+        o += S.text(x0, y - (stacked ? 39 : 21), r.n, { class: 't-b t-s halo' });
+        o += S.text(stacked ? x0 : x1, y - 21, d, { class: dc, 'text-anchor': stacked ? 'start' : 'end' });
       } else {
         o += S.text(x0 - 12, y + 5, r.n, { class: 't-b t-s', 'text-anchor': 'end' });
         o += S.text(x1 + 12, y - 3, r.a, { class: 't-s' });
@@ -2025,8 +2031,9 @@ const toFig = (root, sel) => {
 // On a phone a stepper rides along the bottom of its figure. When a step lights up a strip of the
 // drawing (y0..y1 inside host) that sits behind the stepper or above the screen, scroll just far
 // enough to show it. Only while the stepper is stuck and on screen, so a playing figure never pulls
-// the page back to itself once the reader has scrolled away.
-const keepInView = (host, steps, y0, y1) => {
+// the page back to itself once the reader has scrolled away. A strip taller than the gap gives up its
+// margins first: its core c0..c1 shows whole, centred, if it can, else from its top.
+const keepInView = (host, steps, y0, y1, c0 = y0, c1 = y1) => {
   if (!host.offsetWidth || getComputedStyle(steps).position !== 'sticky') return;
   const st = steps.getBoundingClientRect();
   if (st.bottom <= 0 || st.top >= innerHeight) return;
@@ -2034,10 +2041,17 @@ const keepInView = (host, steps, y0, y1) => {
   const bar = document.getElementById('top'), barH = bar ? bar.offsetHeight : 0;
   const top = (bar ? Math.max(0, bar.getBoundingClientRect().bottom) : 0) + 8, bottom = Math.min(innerHeight, st.top) - 8;
   if (a >= top && b <= bottom) return;
+  // where the strip's top should land, in a gap from `from` down to `bottom` (8 px of air at each end)
+  const land = (from, up) => b - a <= bottom - from ? (up ? from : bottom - (b - a))
+    : (c1 - c0 <= bottom - from + 16 ? (from + bottom - (c1 - c0)) / 2 : from) - (c0 - y0);
   // above: scroll up, leaving room for the course bar, which comes back as the page scrolls up;
-  // taller than the gap: show its top; below: scroll down just enough
-  const dy = a < top ? a - barH - 8 : b - a > bottom - top ? a - top : b - bottom;
-  window.scrollBy({ top: dy, behavior: L.reduced() ? 'auto' : 'smooth' });
+  // below: scroll down just enough
+  let to = a < top ? land(barH + 8, true) : land(top, false);
+  // below 980 px the course bar steps aside when the page scrolls down 8 px or more to past 140 px
+  // (core.js), and its room joins the gap
+  const away = land(8, false);
+  if (a >= top && a - away >= 8 && scrollY + a - away > 140 && matchMedia('(max-width: 979px)').matches) to = away;
+  window.scrollBy({ top: a - to, behavior: L.reduced() ? 'auto' : 'smooth' });
 };
 
 /* ============================================================ the contract */

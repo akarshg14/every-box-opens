@@ -24,7 +24,7 @@ python3 -m http.server 8765
 | `index.html` | Shell: header, view, footer; loads the kit and the contents, then `Book.start()` |
 | `css/book.css` | Light only: tokens (white paper, drafting-paper grid, prussian line work, carmine redline), the course bar, the lesson list, the lesson end, widgets |
 | `js/core.js` | Drawing kit (`S`, `icon`, `route`, `head`, `bubble`), `fig`, `stepper`, `token`, SHA-256, and the course router: one lesson per screen, the lesson list, the next-lesson card, progress |
-| `js/contents.js` | Building blocks, the table of contents of 12 systems, the course home and the parts bin |
+| `js/contents.js` | Building blocks (in groups), the route of 20 systems in reading order, the course home and the parts bin |
 | `js/chNN-*.js` | One system each, loaded on first visit; calls `Book.register({ id, n, title, sections, parts, mount })` |
 | `sw.js` | Service worker: keeps the whole course on the device as one set of files; lists every file in `FILES` |
 | `manifest.webmanifest`, `icons/` | The installed app: name, home-screen icons, full-screen display |
@@ -36,7 +36,7 @@ python3 -m http.server 8765
 
 | Hash | Shows |
 | --- | --- |
-| `#contents` (or none) | Course home: start or continue, the twelve systems, how each is taught |
+| `#contents` (or none) | Course home: start or continue, the route of systems, how each is taught |
 | `#parts` | The parts bin: every building block and where it is opened and reused (`#contents-parts` still works) |
 | `#dropbox` | A system's overview lesson |
 | `#dropbox-journal` | One lesson: the `<section>` with that id, shown on its own |
@@ -62,6 +62,15 @@ iPhone or iPad: open the live address in Safari, tap Share, then Add to Home Scr
 from the Home Screen while online; after that it works without a connection. Android: Chrome offers
 Install app from its menu.
 
+## The route
+
+`Book.toc` in `js/contents.js` is the reading order. Each system `opens` the building blocks it is the
+first to need and `reuses` blocks opened earlier, so its place on the route is after every system it
+reuses from. Every block is opened by exactly one system. The home page, the lesson list ("System n
+of N") and each sheet's "Comes back in" lists are drawn from this data, so adding or moving a system
+is one edit there. A system that is not written yet shows as "Being drawn"; links to it land on its
+stop on the course home.
+
 ## Adding a sheet
 
 1. In `js/contents.js`, set `ready: true`, `file`, `lessons`, `minutes` and `at` (block id → lesson anchor) on the system's entry,
@@ -82,4 +91,12 @@ Install app from its menu.
 - Figures draw at real pixel size through `fig(host, draw, { height })` and must read at 360, 720 and 1280 px. A figure in a hidden lesson draws when the lesson is shown.
 - One lesson per screen: every lesson ends with the next-lesson card; a stepper stops when its lesson is left.
 - Labels never sit under a line or another label; nothing below 13 px; every control is at least 40 px tall.
+- Touch comes first on a phone (`pointer: coarse`): every target is at least 44 px, and those rules sit at the end of
+  `book.css` so no later rule of the same weight shrinks them. A small SVG target (a 28 px bubble, a timeline
+  number) gets a transparent hit square inside its link, kept clear of its neighbours. Hover styles live
+  inside `@media(hover:hover)`, so a tap never leaves a control looking hovered.
+- Below 980 px a stepper rides along the bottom of its figure, in portrait and landscape; each step scrolls the
+  part of the drawing it is about into the space above it (`keepInView` in the sheet), and never while the
+  figure is off screen. A chart that takes drags keeps vertical swipes and pinch zoom for the page.
+- Test on phones by touch at 320, 360, 375, 390 and 393 px wide, and in landscape at 844 × 390 and 750 × 342.
 - Steppers carry the explanation: one caption per step, written as a sentence a reader can act on.

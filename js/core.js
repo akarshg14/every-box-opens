@@ -292,8 +292,11 @@ function token(svg, pts, cls = 'tok', ms = 750, r = 6) {
 }
 
 // A detail callout like the ones on architectural drawings: lesson number over system number.
-const bubble = (x, y, top, bottom, href, r = 17) =>
+// hit: the side of a transparent square inside the link, so a fingertip need not land on the circle;
+// keep it clear of every other target in the drawing
+const bubble = (x, y, top, bottom, href, r = 17, hit = 0) =>
   `<a href="#${esc(href)}" class="bub" aria-label="Open detail ${esc(top)}">` +
+  (hit ? S.rect(x - hit / 2, y - hit / 2, hit, hit, { fill: 'transparent' }) : '') +
   S.circle(x, y, r) + S.line(x - r, y, x + r, y) +
   S.text(x, y - r * 0.22, top, { 'text-anchor': 'middle' }) +
   S.text(x, y + r * 0.78, bottom, { 'text-anchor': 'middle' }) + '</a>';

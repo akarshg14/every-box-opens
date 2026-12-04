@@ -148,7 +148,7 @@ body.ol-open .scrim{display:block}
 .btn.sm{min-height:40px;padding:0 13px;font-size:14px}
 a.btn{display:inline-flex;align-items:center;text-decoration:none}
 @media(pointer:coarse){
-  .btn.sm,.pager a,details.tv summary,ul.kept a{min-height:44px}
+  .btn.sm,.pager a{min-height:44px}
   input[type=range]{height:44px}
   p.keeps{row-gap:14px}
   a.gk::after,.ct a.chip::after{inset:-7px -2px}
@@ -436,7 +436,7 @@ svg .dot.d2{fill:var(--s2)}
 svg .xhair{stroke:var(--ink2);stroke-width:1}
 svg .tip{fill:var(--bg);stroke:var(--rule);stroke-width:1}
 svg .mk{fill:var(--line);stroke:var(--ground);stroke-width:2}
-#db-du{touch-action:pan-y}
+#db-du{touch-action:pan-y pinch-zoom}
 #db-rk.fig{min-height:0}
 .key{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:10px;font-size:14px;color:var(--ink2)}
 .key:empty{display:none}
@@ -472,11 +472,31 @@ ul.plain li:first-child{border-top:1px solid var(--rule)}
 .src a{overflow-wrap:anywhere}
 .next-sheet{margin-top:36px;padding:18px 20px;border:1.5px dashed var(--blue);border-radius:8px;max-width:760px}
 
-/* on narrow screens a stepper rides along the bottom of its figure, so captions stay beside the drawing */
-@media(max-width:979px) and (min-height:560px){
+/* on narrow screens a stepper rides along the bottom of its figure, so captions stay beside the drawing
+   and Next is always under the thumb; each step scrolls the part it is about into the space above it */
+@media(max-width:979px){
   figure .steps{position:sticky;bottom:0;z-index:5;background:var(--ground);padding:8px 0 10px;box-shadow:0 -1px 0 var(--rule)}
   /* nothing that takes focus hides behind a stepper riding along the bottom */
   html{scroll-padding-bottom:170px}
 }
+/* a phone on its side: the stepper gives back what height it can */
+@media(max-width:979px) and (max-height:559px){
+  figure .steps{padding:6px 0 7px}
+  figure .steps .cap{font-size:15px}
+  figure .steps .cap code{font-size:13px}
+  html{scroll-padding-bottom:140px}
+}
+
+/* touch: these come last so no later rule of the same weight shrinks a target below a fingertip */
+@media(pointer:coarse){
+  ul.kept a,details.tv summary{min-height:44px}
+  ul.kept{gap:8px}
+  .seg{gap:8px}
+  /* a summary card opens its lesson from anywhere on the card, not only its 27 px title */
+  .card{position:relative}
+  .card h3 a::after{content:"";position:absolute;inset:0}
+}
+/* controls answer the first tap: no wait to see whether it was a double-tap zoom */
+button,.btn,.fail,.shard,a.bub,.hit{touch-action:manipulation}
 
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto !important;transition:none !important;animation:none !important}}
