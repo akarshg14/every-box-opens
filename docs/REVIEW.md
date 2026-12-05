@@ -121,3 +121,34 @@ Nothing significant remains for sheet 1. Verified at 390, 720 and 1280 px in lig
 console errors, no page overflow, no text under 13 px, every control at least 40 px tall, every
 in-page link resolves, and every crash point, failure and race ordering was driven to its end.
 
+
+## Sheet 2, Web crawler: pass 1
+
+Read against the rubric, then each promise end to end with R14 and R15 across the sheet.
+
+| # | Rubric | Finding | Resolution |
+| --- | --- | --- | --- |
+| F39 | R7, R14 | A fetch that hangs past its URL’s lease would let a second fetcher ask the same host for the same page. | A one-minute fetch timeout inside a five-minute lease, and every expired lease alarmed. Frontier note, new failure “A fetch outlives its lease”. |
+| F40 | R15, R6 | A dead machine’s hosts passed to others once it was “known to have stopped”, without saying how that is known; a machine cut off but alive could keep fetching. | Each machine fetches only under a lease on its share of the ring; hosts move once the lease and the fetch timeout have run out. G1 *Holds while*, split notes, failure “A machine dies”. |
+| F41 | R15, R5 | Storing once across machines was a check-then-act with no owner: two machines could each miss the other’s digest. Registering a digest before its record was on disk would let a revisit point at nothing. | One owner per digest; data, then pointer. Copies stored in the same instant are both kept, as G5 *Not promised* now says. Store notes; the plate’s tag marks the index a reconstruction. |
+| F42 | R10 | A load-balance figure attributed to UbiCrawler could not be checked against the paper. | Removed; the note says only what the ring figure shows. |
+| F43 | R11 | The backpressure model’s sizes (a page, a URL, the rest of the crawler, both limits) were hidden in code. | Stated in the figure’s caption. |
+| F44 | R12 | A failure pill said “asked once a minute” where its text says every 50 seconds, and the ring’s “least possible” move count could be beaten by chance. | Pill corrected; the readout gives a fair share instead. |
+
+Bounds on the sheet and how each is held (R14): the politeness gap, enforced on the monotonic
+clock and capped at 30 seconds; a robots.txt copy’s age, enforced when a URL is fetched; the URL
+lease against the fetch timeout, both enforced, expiry alarmed; the ownership lease, enforced by its
+holder and waited out by the next owner; DNS time-to-live, enforced by the cache; site budgets and
+queue limits, enforced; frontier disk, measured with an alarm at 80%.
+
+Check-then-act gaps (R15): seen test and enqueue, on the one machine that owns the host, in
+batches whose sort merges duplicates; robots.txt check and fetch, one machine, the day-old window
+accepted by G2; digest check and store, one owner per digest, data then pointer, same-instant
+copies accepted; host hand-over, a lease waited out and the ring’s version in every hand-over;
+links between machines, resent until acknowledged into a seen set that ignores repeats.
+
+Verified with the sheet test on phones at 320 and 390 px, landscape at 844 × 390 and 750 × 342,
+and desktops at 720 and 1280 px: no page errors, no sideways scroll, no SVG text overlapping or
+outside its figure, nothing under 13 px, controls at least 40 px tall, every stepper, button and
+slider driven to its ends. Figure numbers were spot-checked by hand: the frontier runs, the
+backpressure crash and stall times, the Bloom filter rates and the simhash distances.

@@ -7,6 +7,7 @@ const FILES = [
   'css/book.css', 'js/core.js', 'js/contents.js',
   // one line per written system, in route order
   'js/ch01-dropbox.js',
+  'js/ch02-crawler.js',
   'fonts/literata-latin.woff2', 'fonts/literata-latin-ext.woff2',
   'fonts/literata-italic-latin.woff2', 'fonts/literata-italic-latin-ext.woff2',
   'fonts/plex-mono-400-latin.woff2', 'fonts/plex-mono-400-latin-ext.woff2',

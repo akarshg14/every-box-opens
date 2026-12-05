@@ -74,12 +74,14 @@ stop on the course home.
 ## Adding a sheet
 
 1. In `js/contents.js`, set `ready: true`, `file`, `lessons`, `minutes` and `at` (block id → lesson anchor) on the system's entry,
-   and add the file to `FILES` in `sw.js`.
+   and add the file to `FILES` in `sw.js`, on its own line in route order.
 2. Write `js/chNN-name.js`: one `<section id="name-…">` per lesson (the first is the overview),
    one function per figure, and `Book.register(...)` with `sections` (every lesson, in order, with a
    short label) and `parts` (lessons grouped under headings for the lesson list and progress bar).
    Anchors are plain `#name-part` hashes. Each lesson must read on its own: link to another lesson
    by name instead of saying "above" or "below".
+   A sheet's own styles go in one block at the end of `css/book.css`, between `/* sheet NN: name */` and
+   `/* end sheet NN */`, before the touch rules that must stay last; every selector in it names the sheet's prefix.
 3. Link between systems with the helpers in `js/contents.js`, never with hard-coded numbers or anchors:
    `Book.blockLink(id)` (where a block is explained; until its system is written, its stop on the course home),
    `Book.laterChips(id, sys)` (the later systems that bring a block back) and `Book.nextSheet(sys)` (the box that
