@@ -256,8 +256,9 @@ function stepper(host, steps, onStep, opt = {}) {
   onLeave(stop);
   pausers.add(stop);
   show();
-  return {
-    go, stop, get i() { return i; },
+  // a lesson read in beats drives the stepper itself, through the API its host carries
+  return host._st = {
+    go, stop, get i() { return i; }, get steps() { return list; },
     reset(newSteps) { stop(); list = newSteps; i = 0; show(); },
   };
 }
@@ -305,7 +306,7 @@ const bubble = (x, y, top, bottom, href, r = 17, hit = 0) =>
 Book.toc = Book.toc || [];
 Book.reg = Book.reg || {};
 let current = null, waiting = null, lesson = null, endIO = null, booted = false, linkAt = 0, opener = null;
-let endIn = false, dwell = 0;
+let endIn = false, dwell = 0, wantEnd = false, panel = null;
 const pos = {}; // where the reader was in each lesson and page, restored by Back and Forward
 
 Book.register = ch => {
@@ -372,6 +373,7 @@ function renderTop(id) {
 function resolveLesson(ch, anchor) {
   const L = lessonsOf(ch);
   if (!anchor) return L[0].id;
+  for (const s of L) { const el = document.getElementById(s.id); if (el && el._beats && el._beats.some(b => b.id === anchor)) return s.id; }
   let best = null;
   for (const s of L) if ((anchor === s.id || anchor.startsWith(s.id + '-')) && (!best || s.id.length > best.length)) best = s.id;
   if (best) return best;
@@ -403,7 +405,7 @@ function setOutline(open, refocus) {
   open = !!open && !docked();
   const was = document.body.classList.contains('ol-open');
   document.body.classList.toggle('ol-open', open);
-  for (const el of [document.getElementById('top'), document.getElementById('view'), document.querySelector('.foot')]) if (el) el.inert = open;
+  for (const el of [document.getElementById('top'), document.getElementById('view'), document.querySelector('.foot'), panel]) if (el) el.inert = open;
   const btn = document.getElementById('outline-btn');
   if (btn) btn.setAttribute('aria-expanded', String(open));
   if (open && !was) {
@@ -416,6 +418,144 @@ function setOutline(open, refocus) {
     if (back) back.focus({ preventScroll: true });
   }
   if (!open) opener = null;
+}
+
+/* ---------- beats: a lesson read one step at a time ---------- */
+// A lesson that registers beats is read one beat at a time: one item on its stage (a figure, a
+// table, a card) and, in a panel fixed to the foot of the screen, the beat's words above the one
+// button that moves on. The words are always in the same place, and so is the button.
+// A beat: { it: the stage item to show, text: its words (html), kind: 'rule' | 'try',
+//   kick: a small label above the words, go(): puts the item in the beat's state, id: an anchor }
+function beats(sec, list) { sec._beats = list; sec._bi = -1; }
+
+function ensurePanel() {
+  if (panel && panel.isConnected) return panel;
+  panel = document.createElement('div');
+  panel.id = 'bpanel'; panel.className = 'bpanel';
+  panel.innerHTML = '<span class="bp-pr" aria-hidden="true"><i></i></span><div class="bp-in">' +
+    '<div class="bp-t" aria-live="polite"></div>' +
+    '<p class="bp-keys" aria-hidden="true">The <kbd>→</kbd> key moves on and <kbd>←</kbd> goes back.</p><div class="bp-nav">' +
+    '<button type="button" class="btn" data-b="prev">Back</button><span class="bp-n"></span>' +
+    '<button type="button" class="btn primary" data-b="next">Next</button></div></div>';
+  document.body.appendChild(panel);
+  // the page keeps room at its foot for the panel, however tall the words make it; beside the stage,
+  // the panel starts under the course bar
+  const root = document.documentElement, top = document.getElementById('top');
+  // words that run past the panel fade at its foot until they are scrolled to the end
+  const words = panel.querySelector('.bp-t');
+  const more = () => words.classList.toggle('more', words.scrollHeight - words.scrollTop - words.clientHeight > 2);
+  words.addEventListener('scroll', more, { passive: true });
+  const fit = () => {
+    root.style.setProperty('--bp-h', panel.offsetHeight + 'px');
+    if (top) root.style.setProperty('--top-h', top.offsetHeight + 'px');
+    more();
+  };
+  if ('ResizeObserver' in window) { const ro = new ResizeObserver(fit); ro.observe(panel); if (top) ro.observe(top); }
+  panel._fit = fit;
+  fit();
+  panel.addEventListener('click', e => { const b = e.target.closest('[data-b]'); if (b) move(b.dataset.b === 'next' ? 1 : -1); });
+  return panel;
+}
+
+// After a beat, the part of its figure that lit up is scrolled into the space between the course
+// bar and the panel, if it is not there already. On a phone or tablet the bar steps aside as the page
+// scrolls down past 140 px and comes back as it scrolls up, so the room above depends on the scroll
+// about to happen. The bar's state is read from its class, never from where it is drawn: it may still
+// be sliding, after a beat whose figure is shorter pulled the page up.
+const BAR_AWAY_AT = 140;
+const barSteps = () => !!(window.matchMedia && window.matchMedia('(max-width: 979px)').matches);
+function reveal(it) {
+  const hot = it ? [...it.querySelectorAll('svg .on, svg .t-hi, .kv>.on, .plan li.next')].filter(e => e.getClientRects().length) : [];
+  if (!hot.length) return;
+  const bar = document.getElementById('top'), barH = bar ? bar.offsetHeight : 0;
+  const away = document.body.classList.contains('bar-away');
+  const p = panel && panel.getBoundingClientRect(), side = p && p.left > innerWidth / 2;
+  const bottom = (p && !side ? p.top : innerHeight) - 10;
+  const rs = hot.map(e => e.getBoundingClientRect()), last = rs[rs.length - 1];
+  const a0 = Math.min(...rs.map(r => r.top)), b0 = Math.max(...rs.map(r => r.bottom));
+  // the scroll that brings the lit parts into a room that starts at top; when they are more than
+  // fits, it brings the last part lit, the one this beat is about
+  const need = top => {
+    let a = a0, b = b0;
+    if (b - a > bottom - top) { a = last.top; b = last.bottom; }
+    return a >= top && b <= bottom ? 0 : a < top ? a - top : Math.min(b - bottom, a - top);
+  };
+  let dy = need((away ? 0 : barH) + 10);
+  if (dy > 0 && !away && barSteps() && window.scrollY + dy > BAR_AWAY_AT) {
+    // reading down far enough that the bar will step aside: the room starts at the top of the screen
+    const d = need(10);
+    if (d >= 8 && window.scrollY + d > BAR_AWAY_AT) dy = d;
+  } else if (dy < 0 && away) dy = need(barH + 10);   // reading up: the bar comes back
+  if (dy) window.scrollBy({ top: dy, behavior: reduced() ? 'auto' : 'smooth' });
+}
+
+function showBeat(ch, sec, i, jump) {
+  const list = sec._beats, L = lessonsOf(ch), k = L.findIndex(s => s.id === sec.id);
+  i = clamp(i, 0, list.length - 1);
+  const b = list[i], was = sec._bi >= 0 ? list[sec._bi] : null;
+  sec._bi = i;
+  const p = ensurePanel();
+  let shown = null;
+  for (const it of sec.querySelectorAll('[data-it]')) {
+    it.hidden = it.dataset.it !== b.it;
+    it.classList.toggle('free', !it.hidden && b.kind === 'try');
+    if (!it.hidden) shown = it;
+  }
+  sec.classList.toggle('at-intro', b.it === 'intro');
+  const t = p.querySelector('.bp-t');
+  const kick = b.kind === 'rule' ? 'Rule' : b.kind === 'try' ? 'Try it' : b.kick;
+  t.className = 'bp-t' + (b.kind ? ' ' + b.kind : '');
+  const h = shown && shown.querySelector('h1, h2, h3');
+  t.innerHTML = (kick ? `<p class="kick">${kick}</p>` : '') + (b.text ? (/^\s*<p[\s>]/.test(b.text) ? b.text : `<p>${b.text}</p>`) :
+    !kick && h ? `<p class="vh">${esc(b.it === 'recap' ? 'Recap' : h.textContent.trim())}</p>` : '');
+  t.scrollTop = 0;
+  t.classList.toggle('none', !kick && !b.text);
+  p.classList.toggle('quiet', !kick && !b.text);
+  if (b.go) { try { b.go(); } catch (e) { console.error('beat failed:', e); } }
+  const last = i === list.length - 1, nx = p.querySelector('[data-b=next]');
+  p.querySelector('[data-b=prev]').disabled = i === 0 && k <= 0;
+  const sys = Book.toc[Book.toc.findIndex(c => c.id === ch.id) + 1];
+  nx.textContent = b.it === 'intro' && i === 0 ? 'Start' : last ? (L[k + 1] ? 'Next lesson' : sys && sys.ready ? 'Next system' : 'Finish') : 'Next';
+  p.querySelector('.bp-n').textContent = `${i + 1} of ${list.length}`;
+  p.querySelector('.bp-pr').style.setProperty('--f', String((i + 1) / list.length));
+  document.body.classList.toggle('at-end', last);
+  // the room the page keeps for the panel follows its new words now, so the scroll below can use it
+  p._fit();
+  const P = progOf(ch.id);
+  P.beat = isObj(P.beat) ? P.beat : {};
+  P.beat[sec.id] = i; saveProg();
+  if (last) markDone(ch, sec.id);
+  // a new item opens at the top of the page; within one item, the page follows what lit up. A new item
+  // whose lit part sits below the fold of a short screen still scrolls to it, as little as it can
+  if (jump || !was || was.it !== b.it) window.scrollTo(0, 0);
+  requestAnimationFrame(() => reveal(shown));
+}
+
+function move(d) {
+  const ch = Book.reg[current], sec = lesson && document.getElementById(lesson);
+  if (!ch || !sec || !sec._beats) return;
+  const L = lessonsOf(ch), k = L.findIndex(s => s.id === lesson), i = sec._bi + d;
+  if (i < 0) { if (k > 0) { wantEnd = true; location.hash = '#' + L[k - 1].id; } return; }
+  if (i < sec._beats.length) { showBeat(ch, sec, i); return; }
+  markDone(ch, lesson);
+  if (L[k + 1]) { location.hash = '#' + L[k + 1].id; return; }
+  const nx = Book.toc[Book.toc.findIndex(c => c.id === ch.id) + 1];
+  location.hash = nx && nx.ready ? '#' + nx.id : '#contents';
+}
+
+// The beat a lesson opens at: the one an anchor names or holds, the last one when coming back
+// from the lesson after, where the reader left off, or the first.
+function startBeat(ch, sec, anchor, same, link) {
+  const list = sec._beats;
+  if (anchor && anchor !== sec.id) {
+    const el = document.getElementById(anchor);
+    const j = list.findIndex(b => b.id === anchor || (el && b.it && el.closest(`[data-it="${b.it}"]`) && !b.id && b.it !== 'intro'));
+    if (j >= 0) return j;
+  }
+  if (wantEnd) return list.length - 1;
+  if (sec._bi >= 0 && (same || (!link && sec._bi < list.length - 1))) return sec._bi;
+  const P = Book.progress(ch.id), saved = isObj(prog[ch.id] && prog[ch.id].beat) ? prog[ch.id].beat[sec.id] : null;
+  return Number.isInteger(saved) && !P.done.includes(sec.id) && saved < list.length - 1 ? saved : 0;
 }
 
 function renderEnd(ch, k) {
@@ -497,7 +637,9 @@ function place(key, sub, link) {
 }
 
 function focusHeading(root) {
-  const h = root && root.querySelector('h1, h2');
+  let h = root && root.querySelector('h1, h2');
+  // a lesson opened past its first beat has its heading hidden: the beat's words stand in
+  if (h && !h.getClientRects().length) h = panel && panel.querySelector('.bp-t');
   if (!h) return;
   h.tabIndex = -1;
   h.focus({ preventScroll: true });
@@ -518,6 +660,19 @@ function showLesson(ch, sid, anchor, link) {
   document.body.classList.remove('bar-away');
   const e = entryOf(ch.id), name = e.name || ch.title;
   document.title = k ? `${L[k].label}: ${name} | Every Box Opens` : `${name} | Every Box Opens`;
+  const sec = document.getElementById(lesson), beat = !!(sec && sec._beats && sec._beats.length);
+  document.body.classList.toggle('beats', beat);
+  if (beat) {
+    const i = startBeat(ch, sec, anchor, !changed, link);
+    wantEnd = false;
+    showBeat(ch, sec, i, true);
+    // keyboard and screen reader users follow the reader to the new lesson, unless they are pressing
+    // Next and Back, which stay where they are
+    if (changed && booted && !(panel && panel.contains(document.activeElement))) focusHeading(sec);
+    return;
+  }
+  wantEnd = false;
+  document.body.classList.remove('at-end');
   // keyboard and screen reader users follow the reader to the new lesson
   if (changed && booted) focusHeading(document.getElementById(lesson));
   place(lesson, anchor && anchor !== lesson ? anchor : null, link);
@@ -576,6 +731,7 @@ function navigate() {
   current = id; lesson = null;
   const course = !!(ch && ch.sections);
   document.body.classList.toggle('course', course);
+  if (!course) document.body.classList.remove('beats', 'at-end');
   setOutline(false);
   const old = document.getElementById('outline');
   if (old && !course) old.remove();
@@ -658,20 +814,27 @@ Book.start = () => {
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && document.body.classList.contains('ol-open')) setOutline(false, true);
+    // in a lesson read in beats, the arrow keys are Back and Next, unless a control wants them
+    if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && document.body.classList.contains('beats') &&
+      !document.body.classList.contains('ol-open') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const t = e.target;
+      if (t instanceof Element && t.closest('input, textarea, select, [contenteditable], .steps, [role=slider]')) return;
+      move(e.key === 'ArrowRight' ? 1 : -1);
+      e.preventDefault();
+    }
   });
   // On a phone or tablet the course bar steps aside while you read down, and returns when you scroll up.
-  const narrow = window.matchMedia ? window.matchMedia('(max-width: 979px)') : { matches: false };
   let lastY = window.scrollY;
   window.addEventListener('scroll', () => {
     const y = window.scrollY, dy = y - lastY;
     if (Math.abs(dy) < 8 && y > 0) return;
     lastY = y;
-    document.body.classList.toggle('bar-away', narrow.matches && dy > 0 && y > 140 && !document.body.classList.contains('ol-open'));
+    document.body.classList.toggle('bar-away', barSteps() && dy > 0 && y > BAR_AWAY_AT && !document.body.classList.contains('ol-open'));
   }, { passive: true });
   navigate();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { for (const f of figs) f(); });
 };
 
 Book.lib = { NS, esc, clamp, r1, fmt, bytes, short, rng, sha256, utf8, S, at, head, route, icon, tw, fig, stepper,
-  token, bubble, onLeave, reduced };
+  token, bubble, onLeave, reduced, beats };
 })();

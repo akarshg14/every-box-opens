@@ -4,6 +4,10 @@ A visual course on system architecture. Each system is drawn as an architect's s
 one lesson per screen: an overview with a site plan of the whole system, then one lesson per box,
 opening it down to the data structures, messages and rules you would need to build it.
 
+Each lesson is read in beats. The stage shows one thing at a time (a figure, a table, a rule) and a
+panel holds the words for that beat with one button, Next, that moves on. On a phone the panel sits at
+the foot of the screen; on a wide screen, or a phone on its side, it is a column beside the stage.
+
 Static files, no build step: the published files are the source. It is also an installable web
 app: add it to a phone's home screen and it opens full screen and works offline.
 
@@ -23,7 +27,7 @@ python3 -m http.server 8765
 | --- | --- |
 | `index.html` | Shell: header, view, footer; loads the kit and the contents, then `Book.start()` |
 | `css/book.css` | Light only: tokens (white paper, drafting-paper grid, prussian line work, carmine redline), the course bar, the lesson list, the lesson end, widgets |
-| `js/core.js` | Drawing kit (`S`, `icon`, `route`, `head`, `bubble`), `fig`, `stepper`, `token`, SHA-256, and the course router: one lesson per screen, the lesson list, the next-lesson card, progress |
+| `js/core.js` | Drawing kit (`S`, `icon`, `route`, `head`, `bubble`), `fig`, `stepper`, `token`, SHA-256, `beats`, and the course router: one lesson per screen, the beat panel, the lesson list, the next-lesson card, progress |
 | `js/contents.js` | Building blocks (in groups), the route of 20 systems in reading order, the course home and the parts bin |
 | `js/chNN-*.js` | One system each, loaded on first visit; calls `Book.register({ id, n, title, sections, parts, mount })` |
 | `sw.js` | Service worker: keeps the whole course on the device as one set of files; lists every file in `FILES` |
@@ -40,11 +44,13 @@ python3 -m http.server 8765
 | `#parts` | The parts bin: every building block and where it is opened and reused (`#contents-parts` still works) |
 | `#dropbox` | A system's overview lesson |
 | `#dropbox-journal` | One lesson: the `<section>` with that id, shown on its own |
-| `#dropbox-plug-4` | Anything inside a lesson: the lesson whose id is the longest prefix opens, then the sheet picks the item and scrolls to it |
+| `#dropbox-plug-4` | One beat: the lesson holding the beat with that id opens at that beat (otherwise the lesson whose id is the longest prefix, at the beat whose item holds that element) |
 
-Progress (the last lesson open and the lessons read) is kept in `localStorage` under
-`every-box-opens:progress`, as a convenience only: the course works the same without it. A lesson
-counts as read when its end comes into view after scrolling, or when its next-lesson card is used.
+Progress (the last lesson open, the beat reached in each lesson, and the lessons read) is kept in
+`localStorage` under `every-box-opens:progress`, as a convenience only: the course works the same
+without it. A lesson counts as read when its last beat shows. Opening a lesson again resumes at the
+beat where it was left, unless it was finished; Back from the next lesson lands on its last beat.
+The arrow keys move between beats.
 
 ## Offline and updates
 
@@ -75,18 +81,28 @@ stop on the course home.
 
 1. In `js/contents.js`, set `ready: true`, `file`, `lessons`, `minutes` and `at` (block id → lesson anchor) on the system's entry,
    and add the file to `FILES` in `sw.js`, on its own line in route order.
-2. Write `js/chNN-name.js`: one `<section id="name-…">` per lesson (the first is the overview),
+2. Write `js/chNN-name.js`: one `<section class="lesson" id="name-…">` per lesson (the first is the overview),
    one function per figure, and `Book.register(...)` with `sections` (every lesson, in order, with a
    short label) and `parts` (lessons grouped under headings for the lesson list and progress bar).
    Anchors are plain `#name-part` hashes. Each lesson must read on its own: link to another lesson
    by name instead of saying "above" or "below".
+   - The stage holds items marked `data-it`: an `intro` (part, title, a one-sentence lede, what the
+     lesson covers), the figures, and a `recap` (what to remember, the promises the lesson keeps, its sources).
+   - `L.beats(section, list)` gives a lesson its beats, in order: `{ it, text, kick, kind, go, id }`. `it` names
+     the item to show, `go()` puts the figure in that beat's state (a setter the sheet exposes, never a
+     simulated click), `kind: 'rule'` marks a rule and `kind: 'try'` hands the reader the figure's controls.
+     An `id` makes the beat a deep link.
+   - A figure's own controls carry `g-hide`: hidden on a guided beat, shown on a "Try it" beat. A stepper's
+     buttons (`…-steps`) and a scenario switch (`…-scen`) are always hidden; beats drive them.
+   - Keep a lesson to about 20 beats (split it if it grows), and a beat's words, kick included, to about
+     60, so they read on a phone without scrolling the panel.
    A sheet's own styles go in one block at the end of `css/book.css`, between `/* sheet NN: name */` and
    `/* end sheet NN */`, before the touch rules that must stay last; every selector in it names the sheet's prefix.
 3. Link between systems with the helpers in `js/contents.js`, never with hard-coded numbers or anchors:
    `Book.blockLink(id)` (where a block is explained; until its system is written, its stop on the course home),
    `Book.laterChips(id, sys)` (the later systems that bring a block back) and `Book.nextSheet(sys)` (the box that
-   ends a sheet, with a Start button once the next system is written). The title block says
-   `${Book.toc.length}`, not a number.
+   ends a sheet; in a lesson read in beats it is the summary's last beat, and the panel's button goes on to
+   the next system). The overview says `System n of ${Book.toc.length}`, not a number.
 4. Every block a sheet `opens` gets a plate; every fact gets a source on the sheet; anything not
    published by the company carries a reconstruction tag.
 5. State the sheet's contract (G1 … Gn) and test it: every crash point and failure names the
@@ -97,6 +113,14 @@ stop on the course home.
 
 - Figures draw at real pixel size through `fig(host, draw, { height })` and must read at 360, 720 and 1280 px. A figure in a hidden lesson draws when the lesson is shown.
 - One lesson per screen: every lesson ends with the next-lesson card; a stepper stops when its lesson is left.
+- The beat panel: at the foot of the screen on a phone held upright; a column on the right at 1100 × 600 and
+  up, and on a phone on its side (640 wide, under 560 tall), with Next at its foot. Words that run past the
+  panel scroll inside it and fade at its foot until scrolled to the end. On a phone or tablet the course bar
+  steps aside as the page scrolls down past 140 px and returns as it scrolls up; the side column climbs into
+  the room it leaves. When a beat lights part of a figure, the page scrolls so the lit part sits between the
+  course bar and the panel, counting on the bar stepping aside when that scroll goes down far enough (the bar's
+  state comes from its class, never from where it is drawn, which may still be sliding). Carmine marks only
+  what is lit or broken; a pressed control is washed blue.
 - Labels never sit under a line or another label; nothing below 13 px; every control is at least 40 px tall.
 - Touch comes first on a phone (`pointer: coarse`): every target is at least 44 px, and those rules sit at the end of
   `book.css` so no later rule of the same weight shrinks them. A small SVG target (a 28 px bubble, a timeline
@@ -105,5 +129,6 @@ stop on the course home.
 - Below 980 px a stepper rides along the bottom of its figure, in portrait and landscape; each step scrolls the
   part of the drawing it is about into the space above it (`keepInView` in the sheet), and never while the
   figure is off screen. A chart that takes drags keeps vertical swipes and pinch zoom for the page.
-- Test on phones by touch at 320, 360, 375, 390 and 393 px wide, and in landscape at 844 × 390 and 750 × 342.
+- Test on phones by touch at 320, 360, 375, 390 and 393 px wide, in landscape at 844 × 390, 812 × 375, 750 × 342
+  and 667 × 375, and on laptops at 1280 × 800, 1440 × 900 and 1512 × 982.
 - Steppers carry the explanation: one caption per step, written as a sentence a reader can act on.

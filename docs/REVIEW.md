@@ -40,6 +40,11 @@ finding in the same change. A pass that finds nothing significant ends the loop 
 - **R13** Each lesson reads on its own at 390, 720 and 1280 px (light only, since the course
   restructure); nothing under 13 px; controls at least 40 px tall; no page-level overflow; no
   console errors; no "above" or "below" that points into another lesson.
+- **R16** A lesson is read in beats: one stage item at a time and the words for one step in the
+  panel, about 20 beats a lesson and at most about 60 words a beat. Every part a beat lights is in
+  view between the course bar and the panel, and the panel's words fit without scrolling on a phone
+  held either way (390 × 844, 844 × 390) and on laptops (1280 × 800 to 1512 × 982). Controls show
+  only on a try-it beat.
 
 ## Sheet 1, Dropbox: pass 1
 
@@ -121,6 +126,27 @@ Nothing significant remains for sheet 1. Verified at 390, 720 and 1280 px in lig
 console errors, no page overflow, no text under 13 px, every control at least 40 px tall, every
 in-page link resolves, and every crash point, failure and race ordering was driven to its end.
 
+
+## Sheet 1, Dropbox: pass 5, read in beats
+
+The sheet was rewritten as 15 lessons and 254 beats after the reader found the scrolling plates
+hard to follow: too much on the page at once, and no clear order to read it in. Each beat now
+shows one item and says one thing; Next is always in the same place. This pass walked every beat on
+phones held both ways and on laptops, and drove every try-it control to its ends.
+
+| # | Rubric | Finding | Resolution |
+| --- | --- | --- | --- |
+| F45 | R13 | After a lesson read in beats, the panel stayed on screen over lessons without beats on every layout that puts it in a column (a laptop, a phone on its side): a later `display:flex` beat the rule that hides it. | The rule that hides it wins. A smoke test walks from a beat into every crawler lesson and back at 390 × 844, 844 × 390 and 1280 × 800. |
+| F46 | R16 | On a phone, the scroll after a beat read the course bar where it was drawn while it was still sliding: a lit arrow ended under the returning bar (the collector, 844 × 390), and a lit box behind the panel (break 17, 375 × 667). | The scroll reads the bar's state from its class, and counts on the bar stepping aside when the scroll goes down past 140 px. |
+| F47 | R13 | Kicks, recap headings and the Rule tag were 12.5 px; the chunk strip's label was 12 px. | All 13 px. |
+| F48 | R13 | The journal strip drew its “…” 11 px outside the figure when its boxes filled the width exactly (470 px, a phone on its side). | The strip keeps the ellipsis's full width free. |
+| F49 | R13 | The notice of a newer version covered the panel's Next. | It sits above the panel at the foot of the screen, and over the stage beside a column. |
+| F50 | R16 | On the shortest phones on their side (667 × 375) the words of 19 beats ran past the column, with nothing to show there was more. When the course bar stepped aside, the column left an empty band where it had been. | Smaller type under 420 px tall; the column climbs into the bar's room; words that still run past fade at the panel's foot until scrolled to the end. Six beats still scroll at 667 × 375 and five at 375 × 667; none at 390 × 844, 812 × 375, 844 × 390 or the laptops. |
+| F51 | R13 | The course, review and offline tests still read the scrolling layout: the end card from the first screen, the bar stepping aside on a long page, a short lesson counted once scrolled. | They drive beats: Back returns to the beat the reader left, focus follows to the next lesson, the list is modal from both of its buttons, a lesson counts once its last beat is reached, and the bar steps aside on a beat taller than the screen. |
+
+Verified with the walk at 375 × 667, 390 × 844, 667 × 375, 812 × 375, 844 × 390, 1280 × 800 and
+1512 × 982 (no page errors, no lit part out of view), and with the sheet, course, review, offline
+and multi-system tests.
 
 ## Sheet 2, Web crawler: pass 1
 

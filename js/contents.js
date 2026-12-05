@@ -127,7 +127,7 @@ Book.blocks = [
 ];
 
 Book.toc = [
-  { id: 'dropbox', n: 1, name: 'Dropbox', ready: true, file: 'js/ch01-dropbox.js', lessons: 13, minutes: 60,
+  { id: 'dropbox', n: 1, name: 'Dropbox', ready: true, file: 'js/ch01-dropbox.js', lessons: 15, minutes: 65,
     q: 'Save a file on one laptop and see it on every other device within seconds, without re-sending bytes the server already has.',
     opens: ['content-addressing', 'chunking', 'crash-ordering', 'idempotency', 'journal', 'push', 'blob-packing', 'erasure-coding',
       'verification', 'three-way-merge'], reuses: [],
