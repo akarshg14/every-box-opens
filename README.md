@@ -35,6 +35,7 @@ python3 -m http.server 8765
 | `fonts/` | Literata and IBM Plex Mono (latin and latin-ext), served with the course; SIL Open Font License |
 | `.nojekyll` | Tells GitHub Pages to serve the files as they are |
 | `docs/REVIEW.md` | The review rubric for guarantees and failure modes, and every finding with its fix |
+| `tests/` | The browser tests, run with Node and Playwright (see Tests) |
 
 ## Routes
 
@@ -139,3 +140,23 @@ stop on the course home.
   and 667 × 375, and on laptops at 1280 × 800, 1440 × 900 and 1512 × 982.
 - Beats carry the explanation: one beat per step, written as a sentence a reader can act on, and every number
   a beat quotes is the one its figure shows.
+
+## Tests
+
+The browser tests live in `tests/` and serve the repository themselves; they need Node 18 or later and
+Playwright with its Chromium (`npm install --no-save playwright && npx playwright install chromium`).
+Run them from the repository root. Each prints a JSON report; in a pass, every `fails`, `errs`,
+`errors`, `issues` and `hard` list in it is empty.
+
+| Command | What it checks |
+| --- | --- |
+| `node tests/walk.js <out> <system> 390x844,1280x800 [shots]` | Every beat of a system, Next by Next: page errors, sideways scroll, a lit part left behind the bar or the panel, words that scroll in the panel, controls shown on a guided beat or hidden on a try-it beat, beats over 62 words |
+| `node tests/sheet.js <system> [s320,i13,land,landv,d720,d1280]` | Every beat on phones and desktops, with every try-it control driven to its ends: text outside its figure or over other text, text under 13 px, small or covered targets, clipped content, and the sheet's wiring |
+| `node tests/course.js <width> [touch]` | The course shell: Next, Back and the arrow keys across lessons, resuming, deep links to beats, the lesson list, progress across a reload, the home page and the parts bin |
+| `node tests/review.js <width>` | One check per finding of the course-shell review, so each fix stays fixed |
+| `node tests/offline.js` | The installed app: the service worker takes control, the course works with the network off, and a new version waits for a reload |
+| `node tests/multi.js` | The paths between systems: the next-system box, block links, the parts bin |
+| `node tests/route.js` | The syllabus: every block opens in exactly one system and every reuse points back to it |
+| `node tests/beats.js <system> [min-words]` | Not a test: prints every beat with its word count, for writing |
+
+Run a sheet's walk at the sizes listed under Conventions before every push that changes it.
