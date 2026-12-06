@@ -428,6 +428,50 @@ function setOutline(open, refocus) {
 //   kick: a small label above the words, go(): puts the item in the beat's state, id: an anchor }
 function beats(sec, list) { sec._beats = list; sec._bi = -1; }
 
+/* ---------- the kit every system's lessons are built from ---------- */
+// A system lists its lessons, the overview first as lesson 0, and the parts they fall into. The kit
+// numbers them, so a lesson number written anywhere comes from that list and cannot drift when a
+// lesson is added or split; and it writes the card that opens each lesson (where it sits and what it
+// shows, in order) and the one that closes it (what to remember, which promises it keeps, where its
+// facts come from). chip(g) draws promise g as a link to the system's contract.
+function kit({ sections, parts, chip }) {
+  const LN = id => sections.findIndex(s => s.id === id);
+  const partName = id => (parts.find(([, ids]) => ids.includes(id)) || [''])[0];
+  const lessonLink = id => `<a href="#${id}">lesson ${LN(id)}, ${sections[LN(id)].label}</a>`;
+  // the promises a list of crash points or failures tests, in order
+  const tested = list => [...new Set(list.flatMap(x => x.keeps || x.k))].sort((a, b) => a - b);
+  const lesson = (id, body, cls = 'plate') => `
+<section class="${cls} lesson" id="${id}"><div class="lw"><div class="stage">${body}
+</div></div></section>`;
+  const intro = (id, title, lede, agenda) => `
+  <div data-it="intro" class="intro"><p class="kick">Lesson ${LN(id)} · ${partName(id)}</p><h2>${title}</h2>
+    <p class="lede">${lede}</p>${agenda ? `<p class="kick">In this lesson</p><ol class="agenda">${agenda.map(a => `<li><span>${a}</span></li>`).join('')}</ol>` : ''}</div>`;
+  const recap = (remember, keeps, src, keepsHead = 'Promises this lesson keeps') => `
+  <div data-it="recap" class="recap"><h3>Remember</h3><ul class="rm">${remember.map(r => `<li>${r}</li>`).join('')}</ul>
+    ${keeps && keeps.length ? `<h3>${keepsHead}</h3><p class="keeps">${keeps.map(chip).join('')}</p>` : ''}
+    <h3>Where this comes from</h3><p class="src">${src}</p></div>`;
+  return { LN, partName, lessonLink, tested, lesson, intro, recap };
+}
+// A beat puts its figure in the state its words describe: it presses a control in, or moves the
+// figure's hidden stepper to a step, counted from the end when negative, or, for a stepped figure
+// with scenarios, both.
+const pressIn = (root, sel) => { const b = root.querySelector(sel); if (b && b.getAttribute('aria-pressed') !== 'true') b.click(); };
+const stepTo = (root, id, i) => { const el = root.querySelector('#' + id), st = el && el._st; if (st) st.go(i < 0 ? st.steps.length + i : i); };
+const seqTo = (root, at, scen, i) => () => { pressIn(root, `#${at}-scen [data-s="${scen}"]`); stepTo(root, at + '-steps', i); };
+// one beat per step of a scenario, its words the step's caption
+const seqBeats = (root, it, at, rows, scen, first = {}, text = r => r[3]) =>
+  rows.map((r, i) => ({ it, text: text(r), go: seqTo(root, at, scen, i), ...(i ? {} : first) }));
+// the last beat of a system: what the next one opens, and which of this system's blocks it builds on
+function nextBeat(sys) {
+  const k = Book.toc.findIndex(c => c.id === sys), me = Book.toc[k], nx = Book.toc[k + 1];
+  if (!nx) return [];
+  const back = nx.reuses.filter(id => me.opens.includes(id)).map(id => Book.blockName(id).toLowerCase());
+  const list = back.length > 1 ? back.slice(0, -1).join(', ') + ' and ' + back[back.length - 1] : back[0];
+  return [{ it: 'next', text: `Next is system ${nx.n}, ${esc(nx.name)}${nx.ready ? '' : ', still being drawn'}.` + (back.length
+    ? ` It opens ${nx.opens.length} new building blocks and builds on ${back.length === 1 ? 'one' : back.length} from this system: ${esc(list)}.`
+    : ` It opens ${nx.opens.length} new building blocks.`) }];
+}
+
 function ensurePanel() {
   if (panel && panel.isConnected) return panel;
   panel = document.createElement('div');
@@ -486,6 +530,12 @@ function reveal(it) {
     const d = need(10);
     if (d >= 8 && window.scrollY + d > BAR_AWAY_AT) dy = d;
   } else if (dy < 0 && away) dy = need(barH + 10);   // reading up: the bar comes back
+  if (dy < 0) {
+    // going up anyway: go on up to where the item starts when the lit parts still fit under it, so
+    // what leads into them (a heading, the link being cleaned) is in view too
+    const room = barH + 10, it0 = it.getBoundingClientRect().top;
+    if (it0 < room && b0 - it0 <= bottom - room) dy = Math.min(dy, it0 - room);
+  }
   if (dy) window.scrollBy({ top: dy, behavior: reduced() ? 'auto' : 'smooth' });
 }
 
@@ -836,5 +886,5 @@ Book.start = () => {
 };
 
 Book.lib = { NS, esc, clamp, r1, fmt, bytes, short, rng, sha256, utf8, S, at, head, route, icon, tw, fig, stepper,
-  token, bubble, onLeave, reduced, beats };
+  token, bubble, onLeave, reduced, beats, kit, pressIn, stepTo, seqTo, seqBeats, nextBeat };
 })();

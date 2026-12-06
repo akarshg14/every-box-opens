@@ -433,8 +433,6 @@ svg .dot.d2{fill:var(--s2)}
 svg .xhair{stroke:var(--ink2);stroke-width:1}
 svg .tip{fill:var(--bg);stroke:var(--rule);stroke-width:1}
 svg .mk{fill:var(--line);stroke:var(--ground);stroke-width:2}
-#db-du{touch-action:pan-y pinch-zoom}
-#db-rk.fig{min-height:0}
 .key{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:10px;font-size:14px;color:var(--ink2)}
 .key:empty{display:none}
 .key span{display:inline-flex;align-items:center;gap:7px}
@@ -596,6 +594,8 @@ body.beats .toast{bottom:calc(var(--bp-h,0px) + 12px)}
 
 /* what the stage holds */
 .lesson [data-it]:not(.free) .g-hide{display:none}
+/* the other way round: a stand-in for a control, shown until a try-it beat shows the control itself */
+.lesson [data-it].free .g-only{display:none}
 .lesson .intro h1{font-size:clamp(31px,5vw,50px);line-height:1.06;margin:0 0 14px}
 .lesson .intro .meta-l{font-size:15.5px;color:var(--ink2);margin:-10px 0 26px}
 .agenda li .dim{color:var(--ink2)}
@@ -615,20 +615,19 @@ blockquote.pull.big p{font-size:clamp(24px,3.2vw,34px);line-height:1.3}
 blockquote.pull.big footer{font-size:15.5px;margin-top:12px}
 .sum-l h3{font-size:19px;margin:0 0 8px}
 
-/* on narrow screens a stepper rides along the bottom of its figure, so captions stay beside the drawing
-   and Next is always under the thumb; each step scrolls the part it is about into the space above it */
-@media(max-width:979px){
-  figure .steps{position:sticky;bottom:0;z-index:5;background:var(--ground);padding:8px 0 10px;box-shadow:0 -1px 0 var(--rule)}
-  /* nothing that takes focus hides behind a stepper riding along the bottom */
-  html{scroll-padding-bottom:170px}
-}
-/* a phone on its side: the stepper gives back what height it can */
-@media(max-width:979px) and (max-height:559px){
-  figure .steps{padding:6px 0 7px}
-  figure .steps .cap{font-size:15px}
-  figure .steps .cap code{font-size:13px}
-  html{scroll-padding-bottom:140px}
-}
+/* below 980 px the beat panel can sit at the foot of the screen: nothing that takes focus hides behind it */
+@media(max-width:979px){html{scroll-padding-bottom:170px}}
+
+/* sheet 01: dropbox */
+#db-du{touch-action:pan-y pinch-zoom}
+#db-rk.fig{min-height:0}
+/* end sheet 01 */
+
+/* sheet 02: crawler */
+/* the link being cleaned, and the rule applying to it */
+#cr-nm-raw{margin:0 0 10px;font-size:15.5px;line-height:1.5;overflow-wrap:anywhere}
+#cr-nm-list li.next{background:var(--red-wash)}
+/* end sheet 02 */
 
 /* touch: these come last so no later rule of the same weight shrinks a target below a fingertip */
 @media(pointer:coarse){

@@ -178,3 +178,36 @@ and desktops at 720 and 1280 px: no page errors, no sideways scroll, no SVG text
 outside its figure, nothing under 13 px, controls at least 40 px tall, every stepper, button and
 slider driven to its ends. Figure numbers were spot-checked by hand: the frontier runs, the
 backpressure crash and stall times, the Bloom filter rates and the simhash distances.
+
+## Sheet 2, Web crawler: pass 2, read in beats
+
+Rewritten for R16 the way Dropbox was: 16 lessons and 249 beats where there were 12 scrolling
+lessons. Four lessons that ran past 20 beats were split: the frontier's queues, robots.txt, the
+Bloom filter, and links and restarts each have a lesson of their own. Every beat shows one item and
+says one thing, and every number a beat quotes was read off the figure in its beat's state. This pass
+walked every beat on phones held both ways and on laptops, and looked at a sample of beats in each
+lesson at 390 × 844 and 1280 × 800.
+
+| # | Rubric | Finding | Resolution |
+| --- | --- | --- | --- |
+| F52 | R16 | Guided beats leaned on controls they hide: the robots.txt figure did not show what the request for the file returned or which path was being judged; the link being cleaned was only in the input box; a WARC record's header showed only after a record was picked. | The robots.txt figure draws the answer and the path; a line shown only on guided beats (`g-only`) gives the link being cleaned; the header has a stage item of its own. |
+| F53 | R16 | The break-a-part beats ran to 80 words and took 46% of a phone's screen. | Trimmed to about 60 words; “A machine dies” and “A fetch outlives its lease” take two beats each. The longest beat is now 68 words, and the panel takes at most 43% of a 390 × 844 screen. |
+| F54 | R12 | On a laptop the site plan's “Node 7” had no subtitle (it did not fit), so the box was a bare name until lesson 11. | “another crawler”, which fits in every laptop layout tested. |
+| F55 | R11 | The robots.txt figure still drew the five rules when the site had no robots.txt (a 404) or it was lost after too many redirects, beside a verdict of “no rules”. | An empty dashed frame that says there are no rules. A 5xx or a timeout keeps the rules, dimmed: they exist but are unknown. |
+| F56 | R12 | Backpressure: “out of memory at 0:04” was centred on its cross at the left edge and ran across the memory line; “stuck at 1:03” sat on the rising line. | Near an edge the label sits beside its cross, and above it wherever the 16 GB line leaves room. |
+| F57 | R11 | With 16 points per machine, removing D left one machine 27 of the 48 hosts (an even share is 16) while the beats said the points even out the shares: an unlucky draw shown as the typical one. | 32 points per machine. Every scenario now lands where chance puts it: the busiest of four machines owns 16 hosts, and 48 hosts placed at random give 15.65 on average. The beats quote the new numbers. |
+| F58 | R16 | Going back up to a lit part scrolled only until the part showed, so the second link to clean appeared without the line that names it. | When the page scrolls up anyway, it shows the item from its start if the lit part still fits. |
+| F59 | R16 | On a phone on its side (812 × 375, 844 × 390), “hash mod N” lit the 40 hosts that move and their count. They fit on the screen only while the course bar was away, and scrolling up to them brings the bar back, so the page showed the count alone and 28 lit cells stayed above the screen. | Under 560 px tall the host grid takes twelve smaller cells a row, and the hosts that moved fit under the bar with their count. |
+| F60 | R12 | The backpressure chart drew the machine's 16 GB limit in carmine on every beat, so it competed with whatever the beat lit, and the scroll after a beat chased it (375 × 667). | The limit is a threshold, drawn in ink. Carmine marks only the crash or stall that meets it. |
+| F61 | R13 | With 32 points a machine (F57), letters beside the ring's points reached past the figure's top, bottom and left edges: a letter sits 22 px out from the ring, and the figure left 20 px around it. The sheet test caught it. | 32 px of room around the ring; a letter that would touch another is left out. |
+
+The stepper's ride-along scroll and its sticky styles were left in both sheets, though beats now
+step every stepper and hide its buttons. They are removed, so later sheets do not copy them. Each
+sheet's own styles now sit in its marked block at the end of `css/book.css`, as the README asks.
+
+Verified for both sheets with the walk at 375 × 667, 390 × 844, 667 × 375, 812 × 375, 844 × 390,
+1280 × 800, 1440 × 900 and 1512 × 982: no page errors and no lit part out of view. The crawler's
+words still scroll in the panel on one beat at 375 × 667 and four at 667 × 375, Dropbox's on five
+and six; on none at the other sizes. Also with the sheet test for both sheets (no hard findings),
+the course test at 390 by touch, 720, 1280 and 1512, the review checks at 390, 1280 and 1536, and
+the offline, multi-system and route tests.

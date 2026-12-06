@@ -92,8 +92,13 @@ stop on the course home.
      the item to show, `go()` puts the figure in that beat's state (a setter the sheet exposes, never a
      simulated click), `kind: 'rule'` marks a rule and `kind: 'try'` hands the reader the figure's controls.
      An `id` makes the beat a deep link.
-   - A figure's own controls carry `g-hide`: hidden on a guided beat, shown on a "Try it" beat. A stepper's
+   - A figure's own controls carry `g-hide`: hidden on a guided beat, shown on a "Try it" beat. What only a
+     guided beat needs (the link being cleaned, when its input box is hidden) carries `g-only`. A stepper's
      buttons (`…-steps`) and a scenario switch (`…-scen`) are always hidden; beats drive them.
+   - `L.kit({ sections, parts, chip })` gives a sheet its lesson helpers: `LN` (a lesson's number), `partName`,
+     `lessonLink`, `tested`, and the `lesson`, `intro` and `recap` markup. `L.seqBeats` turns a sequence
+     diagram's rows into beats, `L.pressIn` and `L.stepTo` set a scenario switch or a stepper, and
+     `L.nextBeat(sys)` is a summary's last beat.
    - Keep a lesson to about 20 beats (split it if it grows), and a beat's words, kick included, to about
      60, so they read on a phone without scrolling the panel.
    A sheet's own styles go in one block at the end of `css/book.css`, between `/* sheet NN: name */` and
@@ -126,9 +131,11 @@ stop on the course home.
   `book.css` so no later rule of the same weight shrinks them. A small SVG target (a 28 px bubble, a timeline
   number) gets a transparent hit square inside its link, kept clear of its neighbours. Hover styles live
   inside `@media(hover:hover)`, so a tap never leaves a control looking hovered.
-- Below 980 px a stepper rides along the bottom of its figure, in portrait and landscape; each step scrolls the
-  part of the drawing it is about into the space above it (`keepInView` in the sheet), and never while the
-  figure is off screen. A chart that takes drags keeps vertical swipes and pinch zoom for the page.
+- A stepper's own buttons stay hidden in a lesson read in beats: the beats step it, and each beat scrolls the
+  part of the drawing it lights into view (`reveal` in `js/core.js`). Going back up, the page shows the item
+  from its start when the lit part still fits, so what leads into it stays in view. A chart that takes drags
+  keeps vertical swipes and pinch zoom for the page.
 - Test on phones by touch at 320, 360, 375, 390 and 393 px wide, in landscape at 844 × 390, 812 × 375, 750 × 342
   and 667 × 375, and on laptops at 1280 × 800, 1440 × 900 and 1512 × 982.
-- Steppers carry the explanation: one caption per step, written as a sentence a reader can act on.
+- Beats carry the explanation: one beat per step, written as a sentence a reader can act on, and every number
+  a beat quotes is the one its figure shows.

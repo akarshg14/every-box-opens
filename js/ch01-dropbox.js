@@ -286,25 +286,9 @@ const PARTS = [
   ['When things go wrong', ['dropbox-trees', 'dropbox-plug', 'dropbox-catchup', 'dropbox-break']],
   ['Wrap-up', ['dropbox-summary']],
 ];
-const LN = id => SECTIONS.findIndex(s => s.id === id);
-const partName = id => (PARTS.find(([, ids]) => ids.includes(id)) || [''])[0];
-const lessonLink = id => `<a href="#${id}">lesson ${LN(id)}, ${SECTIONS[LN(id)].label}</a>`;
-// the promises a list of crash points or failures tests, in order
-const tested = list => [...new Set(list.flatMap(x => x.keeps || x.k))].sort((a, b) => a - b);
-
-// A lesson is read in beats (core.js): one item of its stage at a time, its words in the panel at
-// the foot of the screen. It opens on a card that says where it sits and what it shows, in order,
-// and closes on one that says what to remember, which promises it keeps and where its facts come from.
-const lesson = (id, body, cls = 'plate') => `
-<section class="${cls} lesson" id="${id}"><div class="lw"><div class="stage">${body}
-</div></div></section>`;
-const intro = (id, title, lede, agenda) => `
-  <div data-it="intro" class="intro"><p class="kick">Lesson ${LN(id)} · ${partName(id)}</p><h2>${title}</h2>
-    <p class="lede">${lede}</p>${agenda ? `<p class="kick">In this lesson</p><ol class="agenda">${agenda.map(a => `<li><span>${a}</span></li>`).join('')}</ol>` : ''}</div>`;
-const recap = (remember, keeps, src, keepsHead = 'Promises this lesson keeps') => `
-  <div data-it="recap" class="recap"><h3>Remember</h3><ul class="rm">${remember.map(r => `<li>${r}</li>`).join('')}</ul>
-    ${keeps && keeps.length ? `<h3>${keepsHead}</h3><p class="keeps">${keeps.map(gchip).join('')}</p>` : ''}
-    <h3>Where this comes from</h3><p class="src">${src}</p></div>`;
+// A lesson is read in beats (core.js): one item of its stage at a time, its words in the panel. The
+// kit numbers the lessons and writes the cards that open and close each one.
+const { LN, partName, lessonLink, tested, lesson, intro, recap } = L.kit({ sections: SECTIONS, parts: PARTS, chip: g => gchip(g) });
 
 const HTML = `
 <section class="bp lesson" id="dropbox-plan"><div class="lw"><div class="stage">
@@ -895,7 +879,7 @@ const PLAN_STEPS = [
 ];
 
 function sitePlan(root) {
-  let cur = PLAN_STEPS[0], idx = 0, animate = false, focus = null, ready = false;
+  let cur = PLAN_STEPS[0], idx = 0, animate = false;
   const host = root.querySelector('#db-plan'), stepsEl = root.querySelector('#db-plan-steps');
   const F = fig(host, (s, W, H) => {
     const sub = {
@@ -905,7 +889,7 @@ function sitePlan(root) {
       ST: cur.st ? 'has h1 h2 h3' : 'has h1 h2',
     };
     if (W >= 640) { sub.BS = 'put and get by hash'; sub.N = 'holds long-polls'; }
-    focus = drawPlan(s, W, H, {
+    drawPlan(s, W, H, {
       edge: cur.e, msg: cur.msg, on: cur.on, wait: cur.wait, sub, animate,
       blocks: cur.blocks && idx < 7 ? [{ t: 'h1' }, { t: 'h2' }, { t: 'h3', hi: 1 }] : null,
     });
@@ -913,9 +897,7 @@ function sitePlan(root) {
   }, { height: w => w < 640 ? 600 : clamp(w * 0.46, 400, 470), label: 'Site plan of Dropbox: two laptops, a metadata service, a block service, a notification service and a block store, with one save travelling between them.' });
   stepper(stepsEl, PLAN_STEPS, (i, st) => {
     idx = i; cur = st; animate = true; F.redraw();
-    if (ready && focus) keepInView(host, stepsEl, ...focus);
   });
-  ready = true;
 }
 
 /* ============================================================ numbers */
@@ -1116,7 +1098,7 @@ const SEQ = {
 // A sequence diagram: one lane per actor, one message per row, a stepper below. A fifth field
 // marks a step that breaks a promise; it stays carmine once reached.
 function seqFig(root, { at, lanes, data, first, label }) {
-  let scen = first, idx = 0, anim = false, ready = false;
+  let scen = first, idx = 0, anim = false;
   const host = root.querySelector('#' + at), stepsEl = root.querySelector(`#${at}-steps`);
   const F = fig(host, (s, W, H) => {
     const list = data[scen], n = lanes.length;
@@ -1159,12 +1141,7 @@ function seqFig(root, { at, lanes, data, first, label }) {
     anim = false;
   }, { height: () => 94 + data[scen].length * 40, label });
   const steps = () => data[scen].map(x => ({ cap: x[3] }));
-  // the row of the current message, label included, stays above the stepper on a phone
-  const st = stepper(stepsEl, steps(), i => {
-    idx = i; anim = true; F.redraw();
-    if (ready) keepInView(host, stepsEl, 94 + i * 40 - 32, 94 + i * 40 + 16);
-  });
-  ready = true;
+  const st = stepper(stepsEl, steps(), i => { idx = i; anim = true; F.redraw(); });
   root.querySelector(`#${at}-scen`).addEventListener('click', e => {
     const b = e.target.closest('[data-s]');
     if (!b) return;
@@ -1545,11 +1522,9 @@ const READ = [
   { hl: ['blk'], cap: 'Check the checksum and the hash before returning anything. A mismatch means the disk rotted the data: read another copy, and repair this one.' },
 ];
 const ST_TALL = [224, 252, 164, 176], ST_GAP = 36;
-// the panel each highlight sits in: two zones, the cell, the storage node, the extent
-const ST_PANEL = { fe: 0, idx: 0, cell: 0, xz: 0, master: 1, rt: 1, vol: 1, osd: 1, ext: 2, tail: 3, blk: 3 };
 
 function store(root) {
-  let mode = 'write', hl = WRITE[0].hl, panels = [], ready = false;
+  let mode = 'write', hl = WRITE[0].hl;
   const host = root.querySelector('#db-st'), stepsEl = root.querySelector('#db-st-steps');
   const F = fig(host, (s, W, H) => {
     const on = k => hl.includes(k);
@@ -1563,7 +1538,6 @@ function store(root) {
       P = [{ x: 1, y: 1, w: pw, h: ph }, { x: pw + g + 1, y: 1, w: pw, h: ph },
         { x: pw + g + 1, y: ph + g + 1, w: pw, h: ph }, { x: 1, y: ph + g + 1, w: pw, h: ph }];
     }
-    panels = P;
     let frames = '', o = '';
     const titles = ['Block store: two zones', 'Cell 6 in the West zone', 'OSD 17: one storage node', 'Inside bucket 881’s extent'];
     P.forEach((p, i) => {
@@ -1686,14 +1660,7 @@ function store(root) {
     src.forEach((r, i) => { if (r) { z += zoom(r, P[i + 1], sides[i]); rings += ring(r); } });
     s.innerHTML = frames + z + o + rings;   // magnifier lines run under the drawing, rings on top
   }, { height: w => w < 720 ? ST_TALL.reduce((a, b) => a + b, 0) + 3 * ST_GAP + 2 : clamp(w * 0.75, 560, 640), label: 'Magic Pocket magnified four times: two zones, one cell, one storage node, and the blocks inside one extent.' });
-  const st = stepper(stepsEl, WRITE, (i, x) => {
-    hl = x.hl; F.redraw();
-    // on a phone the four panels stack 900 px tall: keep the one holding this step's newest highlight on screen
-    const prev = i ? (mode === 'write' ? WRITE : READ)[i - 1].hl : [], fresh = x.hl.filter(k => !prev.includes(k));
-    const p = panels[ST_PANEL[(fresh.length ? fresh : x.hl).slice(-1)[0]]];
-    if (ready && p) keepInView(host, stepsEl, p.y, p.y + p.h);
-  });
-  ready = true;
+  const st = stepper(stepsEl, WRITE, (i, x) => { hl = x.hl; F.redraw(); });
   root.querySelector('#db-st-scen').addEventListener('click', e => {
     const b = e.target.closest('[data-s]');
     if (!b) return;
@@ -1954,31 +1921,6 @@ function trees(root) {
 /* ============================================================ selectors */
 // Each figure registers here the call that puts it in a beat's state.
 const SEL = {};
-// On a phone a stepper rides along the bottom of its figure. When a step lights up a strip of the
-// drawing (y0..y1 inside host) that sits behind the stepper or above the screen, scroll just far
-// enough to show it. Only while the stepper is stuck and on screen, so a playing figure never pulls
-// the page back to itself once the reader has scrolled away. A strip taller than the gap gives up its
-// margins first: its core c0..c1 shows whole, centred, if it can, else from its top.
-const keepInView = (host, steps, y0, y1, c0 = y0, c1 = y1) => {
-  if (!host.offsetWidth || getComputedStyle(steps).position !== 'sticky') return;
-  const st = steps.getBoundingClientRect();
-  if (st.bottom <= 0 || st.top >= innerHeight) return;
-  const r = host.getBoundingClientRect(), a = r.top + y0, b = r.top + y1;
-  const bar = document.getElementById('top'), barH = bar ? bar.offsetHeight : 0;
-  const top = (bar ? Math.max(0, bar.getBoundingClientRect().bottom) : 0) + 8, bottom = Math.min(innerHeight, st.top) - 8;
-  if (a >= top && b <= bottom) return;
-  // where the strip's top should land, in a gap from `from` down to `bottom` (8 px of air at each end)
-  const land = (from, up) => b - a <= bottom - from ? (up ? from : bottom - (b - a))
-    : (c1 - c0 <= bottom - from + 16 ? (from + bottom - (c1 - c0)) / 2 : from) - (c0 - y0);
-  // above: scroll up, leaving room for the course bar, which comes back as the page scrolls up;
-  // below: scroll down just enough
-  let to = a < top ? land(barH + 8, true) : land(top, false);
-  // below 980 px the course bar steps aside when the page scrolls down 8 px or more to past 140 px
-  // (core.js), and its room joins the gap
-  const away = land(8, false);
-  if (a >= top && a - away >= 8 && scrollY + a - away > 140 && matchMedia('(max-width: 979px)').matches) to = away;
-  window.scrollBy({ top: a - to, behavior: L.reduced() ? 'auto' : 'smooth' });
-};
 
 /* ============================================================ the contract */
 function contract(root) {
@@ -2370,23 +2312,8 @@ function cards(root) {
 /* ============================================================ the beats */
 // Every lesson's beats, in reading order. A beat names the stage item it shows, its words, and the
 // call that puts the item's figure in the state the words describe.
-const pressIn = (root, sel) => { const b = root.querySelector(sel); if (b && b.getAttribute('aria-pressed') !== 'true') b.click(); };
-const stepTo = (root, id, i) => { const st = root.querySelector('#' + id)._st; if (st) st.go(i < 0 ? st.steps.length + i : i); };
-// a stepped figure: press its scenario, then go to the step (counted from the end when negative)
-const seqTo = (root, at, scen, i) => () => { pressIn(root, `#${at}-scen [data-s="${scen}"]`); stepTo(root, at + '-steps', i); };
-const seqBeats = (root, it, at, rows, scen, first = {}, text = r => r[3]) =>
-  rows.map((r, i) => ({ it, text: text(r), go: seqTo(root, at, scen, i), ...(i ? {} : first) }));
+const { pressIn, stepTo, seqTo, seqBeats, nextBeat } = L;
 const sel = (k, ...a) => () => SEL[k](...a);
-// the last beat of a system: what the next one opens, and which of this system's blocks it builds on
-const nextBeat = sys => {
-  const k = Book.toc.findIndex(c => c.id === sys), me = Book.toc[k], nx = Book.toc[k + 1];
-  if (!nx) return [];
-  const back = nx.reuses.filter(id => me.opens.includes(id)).map(id => Book.blockName(id).toLowerCase());
-  const list = back.length > 1 ? back.slice(0, -1).join(', ') + ' and ' + back[back.length - 1] : back[0];
-  return [{ it: 'next', text: `Next is system ${nx.n}, ${esc(nx.name)}.` + (back.length
-    ? ` It opens ${nx.opens.length} new building blocks and builds on ${back.length === 1 ? 'one' : back.length} from this system: ${esc(list)}.`
-    : ` It opens ${nx.opens.length} new building blocks.`) }];
-};
 
 function lessonBeats(root) {
   const B = (id, list) => L.beats(root.querySelector('#' + id), list);

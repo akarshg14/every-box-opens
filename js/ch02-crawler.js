@@ -24,15 +24,15 @@ const hex = s => sha256(s);
 const h32 = (s, k = 0) => parseInt(hex(s).slice(k * 8, k * 8 + 8), 16) >>> 0;
 
 /* ===================================================================== the contract */
-// What a crawler promises the sites it visits and the index it feeds. The contract plate shows
-// which boxes keep each promise; every plate says which promises it keeps; the two failure plates test them.
+// What a crawler promises the sites it visits and the index it feeds. The contract lesson shows
+// which boxes keep each promise; every lesson says which promises it keeps; the last three test them.
 const PROM = [
   { name: 'Polite',
     line: 'Never more than one request at a time to a host, and between two requests at least ten times the last response time.',
     kept: [['One back queue per host, and a heap of when each host may be asked again', 'crawler-frontier'],
       ['A cap per IP address too, for hosts that share a server', 'crawler-hosts'],
       ['Each host belongs to one machine at a time, on a lease', 'crawler-split'],
-      ['After a restart, every host waits out a full gap', 'crawler-plug']],
+      ['After a restart, every host waits out a full gap', 'crawler-restart']],
     holds: 'Every URL of a host reaches the same back queue on one machine; gaps are timed on a clock that never jumps; and each machine’s clock runs close enough to true time that it stops before its lease on its hosts ends.',
     not: 'Fairness between sites that hide behind one content network under many names; a per-IP cap only covers what shares an address.',
     caught: 'Per-host fetch logs checked for overlapping requests and short gaps, and the rate of 429 and 503 answers sites send back.',
@@ -40,24 +40,24 @@ const PROM = [
   { name: 'Obeys robots.txt',
     line: 'Never fetches a path the site’s robots.txt disallows, judged by a copy at most a day old. If robots.txt fails with a server error, nothing is fetched from that site.',
     kept: [['Rules checked when a URL is fetched, not when it is found', 'crawler-hosts'],
-      ['Unknown rules mean fetch nothing', 'crawler-hosts'], ['Copies older than a day are fetched again first', 'crawler-plug']],
+      ['Unknown rules mean fetch nothing', 'crawler-robots'], ['Copies older than a day are fetched again first', 'crawler-restart']],
     holds: 'The crawler names itself with the same user-agent token everywhere, and every rule check goes through the host cache.',
     not: 'Removing pages fetched before a site changed its rules; that is a separate takedown process on the archive.',
     caught: 'An audit that replays stored URLs against the rules in force when each was fetched; complaints from site owners.',
     o: { on: ['H', 'FE'], hot: [['FE', 'H']], pill: { at: 'H', t: 'rules no older than a day' } } },
   { name: 'Fetched once',
     line: 'No URL is fetched twice within its revisit interval. A crash repeats at most the fetches it interrupted.',
-    kept: [['One spelling per URL, then a 64-bit fingerprint', 'crawler-seen'], ['An exact seen set behind the Bloom filter', 'crawler-seen'],
-      ['A URL is leased while it is fetched and removed once its page is stored', 'crawler-frontier']],
+    kept: [['One spelling per URL, then a 64-bit fingerprint', 'crawler-seen'], ['An exact seen set behind the Bloom filter', 'crawler-bloom'],
+      ['A URL is leased while it is fetched and removed once its page is stored', 'crawler-queues']],
     holds: 'Normalization maps every spelling of a URL to one key, and fingerprints do not collide: with 64 bits, about three pairs among ten billion URLs do, and each pair is treated as one URL.',
     not: 'Two different URLs that serve the same page are both fetched; storing that page once is promise G5.',
     caught: 'The fetch log, counting normalized URLs fetched twice within their interval.',
     o: { on: ['LK', 'F'], hot: [['FE', 'LK'], ['LK', 'F']], pill: { at: 'LK', t: 'normalize, fingerprint, seen?' } } },
   { name: 'Nothing lost',
     line: 'Every URL that passes the filters is eventually fetched, or dropped by a written rule such as robots.txt or a site’s budget. None is silently forgotten, across any crash.',
-    kept: [['The frontier lives on disk, and URLs are leased, not removed', 'crawler-frontier'],
-      ['A Bloom filter may say “new” on its own, never “seen”', 'crawler-seen'],
-      ['Queue a URL before marking it seen', 'crawler-plug'], ['Links for other machines wait in an outbox until acknowledged', 'crawler-split']],
+    kept: [['The frontier lives on disk, and URLs are leased, not removed', 'crawler-queues'],
+      ['A Bloom filter may say “new” on its own, never “seen”', 'crawler-bloom'],
+      ['Queue a URL before marking it seen', 'crawler-restart'], ['Links for other machines wait in an outbox until acknowledged', 'crawler-split']],
     holds: 'Frontier and outbox disks survive, and the fingerprint collisions of G3 are accepted.',
     not: 'Pages nothing links to and no sitemap lists: a crawler can only find what something points at.',
     caught: 'Reconciliation: samples of known URLs, from sitemaps and seed lists, checked against the fetch log; counts of URLs into and out of every queue.',
@@ -79,16 +79,13 @@ const PROM = [
     caught: 'Queue lengths and memory use, graphed and alarmed; budget hits counted per site.',
     o: { on: ['FE', 'LK', 'F'], hot: [['FE', 'LK'], ['LK', 'F']], pill: { at: 'LK', t: 'capped queues, budgets' } } },
 ];
-const PLATE_N = { 'crawler-contract': 1, 'crawler-numbers': 2, 'crawler-frontier': 3, 'crawler-hosts': 4, 'crawler-seen': 5,
-  'crawler-dupes': 6, 'crawler-store': 7, 'crawler-split': 8, 'crawler-flow': 9, 'crawler-plug': 10, 'crawler-break': 11,
-  'crawler-summary': 12 };
 const gchip = g => `<a class="gk" href="#crawler-contract-g${g}"><b>G${g}</b>${PROM[g - 1].name}</a>`;
 // where each promise is tested: every crash point and failure that names it, so the two lists cannot drift apart
 const testsOf = g => [...CRASH.flatMap((c, i) => c.keeps.includes(g) ? ['plug-' + (i + 1)] : []),
   ...FAILS.flatMap(f => f.k.includes(g) ? ['break-' + f.id] : [])];
 
 /* ===================================================================== failure data */
-// Plate 10 cuts the power at eight moments in the life of one URL; plate 11 breaks one part at a time.
+// Two lessons cut the power at eight moments in the life of one URL; one breaks one part at a time.
 const PL_COLS = [['F', 'Frontier', 'db'], ['S', 'Page store', 'disks'], ['U', 'Seen set', 'card'], ['P', 'Node 7', 'server']];
 const PL_BASE = {
   F: [['b.html', 'queued'], ['example.org', 'due now'], ['robots.txt', '3 hours old'], ['Its 6 new links', '—']],
@@ -175,130 +172,138 @@ const FAIL_GROUPS = [['site', 'Sites'], ['mach', 'Crawler machines'], ['bug', 'B
 const FAILS = [
   { id: 'slow', g: 'site', s: 'A site slows down', t: 'A site starts taking 20 seconds per page',
     o: { on: ['W'], hot: [['FE', 'W']], pill: { at: 'W', t: 'one request every 50 s' } },
-    w: 'Each response time sets that host’s next gap, so a site taking 20 seconds a page gets at most one request every 50 seconds or so: ten times 20 would be 200, and the crawler caps gaps at 30. The slow request ties up one fetcher of hundreds; the heap hands every other fetcher a different host, so the crawl barely slows.',
+    w: 'Ten times 20 seconds is past the 30-second cap, so the site gets one request about every 50 seconds. The slow request ties up one fetcher of hundreds; the heap hands the rest other hosts.',
     d: 'Response times per host, recorded with every fetch.',
-    r: 'Let each host’s gap follow its response time, and keep many more hosts ready than there are fetchers.', k: [1] },
+    r: 'Let each host’s gap follow its response time, and keep far more hosts ready than fetchers.', k: [1] },
   { id: 'busy', g: 'site', s: 'A site says “too many”', t: 'A site answers 429 or 503 to every request',
     o: { on: ['W', 'F'], hot: [['W', 'FE']], pill: { at: 'F', t: 'gap 2×, 4×, 8× …' } },
-    w: 'A 429 or 503 is the site asking the crawler to slow down. The host’s gap doubles after each one, up to hours, and shrinks again once requests succeed; a Retry-After header, when present, sets the wait directly. URLs that failed go back in the queue, so slowing down never loses one.',
+    w: 'That is the site asking for less. Its gap doubles after each one, up to hours, and shrinks once requests succeed; a Retry-After header sets the wait directly. Failed URLs go back in the queue.',
     d: 'The status code of every response.',
     r: 'Treat 429 and 503 as a request to slow down: back off per host, keep the URLs.', k: [1, 4] },
   { id: 'trap', g: 'site', s: 'A crawler trap', t: 'A calendar page links to the next day, forever',
     o: { on: ['LK', 'F'], hot: [['LK', 'F']], pill: { at: 'F', t: 'site budget used up' } },
-    w: 'Every calendar page links to tomorrow’s, which links to the next. Each URL really is new, so the seen set cannot help. The site’s budget can: once it has used its share of the frontier, its new URLs wait on disk behind everyone else’s, and a limit on path depth ends the chain.',
+    w: 'Each URL really is new, so the seen set cannot help. The site’s budget can: past it, the site’s new URLs wait on disk behind everyone else’s, and a limit on path depth ends the chain.',
     d: 'URLs per site against its budget; path depth; the same path segment repeated.',
-    r: 'Give each site a budget that grows with how many other sites link to it. Past the budget, new URLs wait.', k: [6] },
+    r: 'Give each site a budget that grows with how many other sites link to it.', k: [6] },
   { id: 'robots', g: 'site', s: 'robots.txt fails', t: 'A site’s robots.txt returns a server error',
     o: { on: ['H'], hot: [['FE', 'H']], pill: { at: 'H', t: 'unknown rules: fetch nothing' } },
-    w: 'A 5xx on robots.txt leaves the rules unknown, so the crawler fetches nothing from that site and asks for robots.txt again later. The site’s URLs wait, not vanish. If the errors last a long time, about 30 days in RFC 9309’s example, the crawler may treat the file as missing or keep using its last good copy.',
+    w: 'The rules are unknown, so the crawler fetches nothing from that site and asks again later; its URLs wait, not vanish. If the errors last long, about 30 days in RFC 9309’s example, it may treat the file as missing or keep its last good copy.',
     d: 'The robots.txt fetch result, cached with its age.',
     r: 'Unknown rules mean no fetching.', k: [2, 4] },
   { id: 'node', g: 'mach', s: 'A machine dies', t: 'Node 7, one crawler machine of twenty, dies',
     o: { dead: ['PE'], deadEdges: [['LK', 'PE']], on: ['LK'], pill: { at: 'PE', t: 'its hosts pause' } },
-    w: 'Node 7’s frontier is on its own disk, so its URLs are paused, not lost, and its hosts are not crawled until it returns. Links the other machines find for those hosts wait in their outboxes. Each machine fetches only while it holds a lease on its share of the ring, renewed every few seconds. If node 7 is gone for good, its hosts pass to the next machines only after its lease and the one-minute fetch timeout have both run out: by then even a node 7 that is alive but cut off has stopped, and its last request has ended.',
+    w: 'Its frontier is on its own disk, so its URLs are paused, not lost, and its hosts wait until it returns. Links the other machines find for those hosts wait in their outboxes.',
+    w2: ['Gone for good', 'A machine fetches only while its lease on its hosts is renewed. Node 7’s hosts move only once its lease and the one-minute fetch timeout have run out, so even a node 7 that is alive but cut off has stopped by then.'],
     d: 'Heartbeats from every crawler machine, and lease renewals that stop.',
-    r: 'Hand a machine’s hosts over only once its lease has run out, never while it might still be fetching.', k: [1, 4] },
+    r: 'Hand hosts over only once the old owner’s lease has run out.', k: [1, 4] },
   { id: 'join', g: 'mach', s: 'Machines are added', t: 'Four machines join a crawl of twenty',
     o: { on: ['PE', 'LK'], hot: [['LK', 'PE']], pill: { at: 'PE', t: 'one host in six moves' } },
-    w: 'With consistent hashing each new machine takes its share from the others: about one host in six moves, where a hash modulo the machine count would move nearly all of them. A moving host is handed over with its queue and its last fetch time, and the old owner stops before the new owner starts.',
+    w: 'With consistent hashing the newcomers take their shares from the rest: about one host in six moves, where hash mod N would move nearly all. A moving host goes with its queue and its last fetch time.',
     d: 'The ring’s version number, carried in every hand-over.',
     r: 'Move as few hosts as possible, and never let two machines fetch one host at once.', k: [1, 4] },
   { id: 'disk', g: 'mach', s: 'Frontier disk fills', t: 'The disk holding the frontier is nearly full',
     o: { on: ['F', 'LK'], hot: [['LK', 'F']], pill: { at: 'F', t: 'add less, keep fetching' } },
-    w: 'Fetching already-queued URLs drains the frontier while the crawler stops adding its lowest-priority new URLs. Those are dropped by rule and counted, so the loss is chosen and visible, and an alarm at 80% gives people time to add disk first.',
+    w: 'The crawler keeps fetching queued URLs, which drains the frontier, and stops adding its lowest-priority new ones. Those are dropped by rule and counted, and an alarm at 80% gives people time to add disk first.',
     d: 'Disk use per machine, alarmed well before full.',
-    r: 'A full queue sheds by a stated rule and counts what it sheds; it never fails at random.', k: [6, 4] },
+    r: 'Shed by a stated rule and count what is shed; never fail at random.', k: [6, 4] },
   { id: 'dns', g: 'mach', s: 'DNS stalls', t: 'The crawler’s DNS resolver stops answering',
     o: { dead: ['H'], on: ['FE'], hot: [['FE', 'W']], pill: { at: 'FE', t: 'cached hosts carry on' } },
-    w: 'Hosts whose addresses are cached keep being fetched. A URL on an uncached host waits in its queue while its lookup is retried with growing waits, and its fetcher moves on to a host it can reach. Failed lookups are cached briefly too, so one dead name does not become a thousand queries.',
+    w: 'Hosts with cached addresses keep being fetched. A URL on an uncached host waits in its queue while its lookup is retried with growing waits, and its fetcher moves on. Failed lookups are cached briefly too.',
     d: 'Lookup times and failure rates at the resolver.',
     r: 'Never block a fetcher on a lookup: resolve ahead, and cache both answers and failures.', k: [4] },
   { id: 'deploy', g: 'bug', s: 'A bad release', t: 'A parser release starts reading URLs out of scripts',
     o: { on: ['LK'], hot: [['FE', 'LK'], ['LK', 'F']], pill: { at: 'LK', t: 'new URLs per page × 10' } },
-    w: 'The new parser turns strings inside JavaScript into URLs, most of them junk. New URLs per page jump tenfold and the frontier swells. Site budgets cap the damage on any one site, the jump trips an alarm, and the release is rolled back; it reached a few machines first, so only their queues need cleaning.',
+    w: 'Most of them are junk, and new URLs per page jump tenfold. Site budgets cap the damage, the jump trips an alarm, and the release is rolled back. It reached only a few machines first, so only their queues need cleaning.',
     d: 'New URLs per page, compared with the same machines yesterday.',
-    r: 'Release to a few machines first and compare their link counts with the rest.', k: [6] },
+    r: 'Release to a few machines first and compare them with the rest.', k: [6] },
   { id: 'lease', g: 'bug', s: 'A fetch outlives its lease', t: 'A slow site holds a request open past its lease',
     o: { on: ['FE', 'F'], hot: [['F', 'FE']], pill: { at: 'FE', t: 'timeout 1 min, lease 5 min' } },
-    w: 'A site sends a page a few bytes at a time, and the request is still open when its lease would run out. Had the frontier then given the URL to another fetcher, the site would get two requests at once and the page would be fetched twice. So every fetch has a hard timeout of one minute, well inside the five-minute lease: the slow request is cut off, its URL is due again a full gap later, and a lease only ever runs out on a fetcher that has died.',
+    w: 'A site sends a page a few bytes at a time, keeping the request open. Had the lease run out mid-request and the URL gone to another fetcher, the site would get two requests at once.',
+    w2: ['A timeout inside the lease', 'So every fetch has a hard timeout of one minute, well inside the five-minute lease. The slow request is cut off, and its URL is due again a full gap later.'],
     d: 'Every expired lease is counted and alarmed: it means a dead fetcher, or a timeout that did not fire.',
     r: 'Enforce a fetch timeout shorter than the lease, and treat every lease that expires as a fault.', k: [1, 3] },
   { id: 'clock', g: 'bug', s: 'The clock jumps', t: 'A machine’s clock jumps forward an hour',
     o: { on: ['F', 'H'], pill: { at: 'F', t: 'gaps on a monotonic clock' } },
-    w: 'Gaps between requests are timed on the monotonic clock, which never jumps, so no host is asked early. A robots.txt copy’s age is judged by wall-clock time and also capped by monotonic age, so a jump either way can only make copies look older: some are fetched again early, which wastes requests but breaks no rule.',
+    w: 'Gaps are timed on the monotonic clock, which never jumps, so no host is asked early. A robots.txt copy’s age is the larger of its wall-clock and monotonic ages, so a jump only makes copies look older: a few are fetched again early, which breaks no rule.',
     d: 'The machine’s clock compared with its time servers.',
-    r: 'Time intervals on a monotonic clock; when a clock is in doubt, refetch rather than trust.', k: [1, 2] },
+    r: 'Time gaps on a monotonic clock; when in doubt, fetch again.', k: [1, 2] },
 ];
 const testLabel = t => {
   const [k, v] = t.split(/-(.+)/);
   return k === 'plug' ? `Crash ${v}` : (FAILS.find(f => f.id === v) || { s: v }).s;
 };
 
-const plateHead = (n, id, title, lede, tag, keeps) => `
-  <header class="plate-h"><span class="bubble" aria-hidden="true"><b>${n}</b><b>2</b></span>
-    <div><h2>${title}</h2><p class="lede">${lede}</p>${tag ? `<span class="tag${tag.rec ? ' rec' : ''}">${tag.t}</span>` : ''}${keeps
-      ? `<p class="keeps"><span class="dim">Keeps</span>${keeps.map(gchip).join('')}</p>` : ''}</div></header>`;
+/* ===================================================================== lessons */
+// The overview is lesson 0. Lessons are numbered as listed here, so a number written anywhere on
+// the sheet comes from this list and cannot drift when a lesson is added or split.
+const SECTIONS = [
+  { id: 'crawler-plan', label: 'Overview' }, { id: 'crawler-contract', label: 'The contract' },
+  { id: 'crawler-numbers', label: 'The numbers' }, { id: 'crawler-frontier', label: 'The frontier' },
+  { id: 'crawler-queues', label: 'Inside the frontier' }, { id: 'crawler-hosts', label: 'The host cache' },
+  { id: 'crawler-robots', label: 'robots.txt' }, { id: 'crawler-seen', label: 'One spelling per URL' },
+  { id: 'crawler-bloom', label: 'The Bloom filter' }, { id: 'crawler-dupes', label: 'Near-copies' },
+  { id: 'crawler-store', label: 'The page store' }, { id: 'crawler-split', label: 'Many machines' },
+  { id: 'crawler-flow', label: 'Backpressure' }, { id: 'crawler-plug', label: 'Pull the plug' },
+  { id: 'crawler-restart', label: 'Links and restarts' }, { id: 'crawler-break', label: 'Break a part' },
+  { id: 'crawler-summary', label: 'What you can build' },
+];
+const PARTS = [
+  ['The whole system', ['crawler-plan', 'crawler-contract', 'crawler-numbers']],
+  ['Fetching politely', ['crawler-frontier', 'crawler-queues', 'crawler-hosts', 'crawler-robots']],
+  ['Remembering the web', ['crawler-seen', 'crawler-bloom', 'crawler-dupes', 'crawler-store']],
+  ['Many machines', ['crawler-split', 'crawler-flow']],
+  ['When things go wrong', ['crawler-plug', 'crawler-restart', 'crawler-break']],
+  ['Wrap-up', ['crawler-summary']],
+];
+// A lesson is read in beats (core.js): one item of its stage at a time, its words in the panel. The
+// kit numbers the lessons and writes the cards that open and close each one.
+const { LN, lessonLink, tested, lesson, intro, recap } = L.kit({ sections: SECTIONS, parts: PARTS, chip: g => gchip(g) });
+const ME = Book.toc.find(c => c.id === 'crawler');
 
 const HTML = `
-<section class="bp band" id="crawler-plan">
-  <div class="wrap shead">
-    <h1 class="s-title">A crawler schedules hosts, not URLs</h1>
-    <p class="s-stand">Fetching one page is one request. Fetching billions means remembering every URL ever found, fetching each one once, and never asking any site for pages faster than it can bear. The frontier hands out hosts, each on its own timer; everything else feeds it, or records what it has done.</p>
-    <dl class="tblock">
-      <div><dt>System</dt><dd>2 of ${Book.toc.length}</dd></div>
-      <div><dt>Subject</dt><dd>A web-scale crawler</dd></div>
-      <div><dt>Opens</dt><dd>6 building blocks</dd></div>
-      <div><dt>Reuses</dt><dd>2, from Dropbox</dd></div>
-      <div><dt>Lessons</dt><dd>An overview and 12 lessons</dd></div>
-      <div><dt>Reading time</dt><dd>About 55 minutes</dd></div>
-    </dl>
-    <figure class="s-fig">
-      <div id="cr-plan"></div>
-      <div id="cr-plan-steps"></div>
-      <figcaption>Site plan of one crawler machine out of many. Step through one URL, from the frontier to the page store, and its links back into the frontier. Each bubble names the lesson that opens its box, over this system’s number; tap one to jump there, or follow the lessons in order.</figcaption>
-    </figure>
+<section class="bp lesson" id="crawler-plan"><div class="lw"><div class="stage">
+  <div data-it="intro" class="intro">
+    <p class="kick">System ${ME.n} of ${Book.toc.length} · Overview</p>
+    <h1>A crawler schedules hosts, not URLs</h1>
+    <p class="lede">Fetching one page is one request. Fetching billions means remembering every URL ever found, fetching each one once, and never asking any site for pages faster than it can bear. The frontier hands out hosts, each on its own timer; everything else feeds it, or records what it has done.</p>
+    <p class="meta-l">An overview and ${SECTIONS.length - 1} lessons · About ${ME.minutes} minutes · Opens ${ME.opens.length} building blocks · Reuses ${ME.reuses.length} from Dropbox</p>
+    <p class="kick">The route</p>
+    <ol class="agenda">${PARTS.slice(0, -1).map(([name, ids]) => `<li><span>${name}<span class="dim">, lessons ${LN(ids[0]) || 1} to ${LN(ids[ids.length - 1])}</span></span></li>`).join('')}</ol>
   </div>
-</section>
-
-<section class="plate band" id="crawler-contract"><div class="wrap">
-  ${plateHead(1, 'contract', 'Six promises, to the sites and to the index',
-    'A crawler answers to two parties. The sites it visits need it polite and obedient. The index it feeds needs every page found, fetched once and stored once. Pick a promise to see which boxes keep it, what it assumes and where it stops.',
-    { t: 'Our wording of what a well-built crawler delivers; the rules come from Mercator, IRLbot and RFC 9309', rec: true })}
-  <div class="pgrid">
-    <figure>${PROM.map((p, i) => `<span class="anchor" id="crawler-contract-g${i + 1}"></span>`).join('')}
-      <div id="cr-ct"></div>
-      <div class="brcap ctcard" id="cr-ct-card" aria-live="polite"></div>
-    </figure>
-    <div class="fails" id="cr-ct-list" role="group" aria-label="Promises"></div>
+  <figure data-it="plan" class="s-fig"><div id="cr-plan"></div><div id="cr-plan-steps"></div></figure>
+  ${recap(['<b>The frontier hands out hosts, not URLs:</b> one queue per host, and a heap of when each host may next be asked.',
+    '<b>A fetch is done once its page is stored.</b> Only then are its links handed on and its URL removed from the frontier.',
+    '<b>Every link is spelled one way and tested against everything seen</b> before it joins a queue; links to hosts another machine owns travel to that machine.'],
+    null, 'The shape follows Mercator, IRLbot and UbiCrawler, and the account of them in Introduction to Information Retrieval. Each lesson says which parts are published and which are our reconstruction.')}
+</div></div></section>
+${lesson('crawler-contract', `
+  ${intro('crawler-contract', 'Six promises, to the sites and to the index',
+    'A crawler answers to two parties. The sites it visits need it polite and obedient; the index it feeds needs every page found, fetched once and stored once. Each promise is kept by particular boxes, holds only while its assumptions do, and stops somewhere. The wording is ours.',
+    PROM.map((p, i) => `<b>G${i + 1}</b>&nbsp; ${p.name}`))}
+  <figure data-it="ct"><div id="cr-ct"></div></figure>
+  <div data-it="card" class="brcap ctcard" id="cr-ct-card"></div>
+  ${recap(['<b>Two parties, six promises:</b> two for the sites, four for the index.',
+    '<b>Each promise names its keepers:</b> the mechanisms, and the lessons that open them.',
+    '<b>And its limits:</b> what it holds while, and what it does not promise at all.'],
+    null, 'Our wording of what a well-built crawler delivers; the rules come from Mercator, IRLbot and RFC 9309.')}`)}
+${lesson('crawler-numbers', `
+  ${intro('crawler-numbers', 'Politeness, not bandwidth, sets the shape',
+    'Start from the page rate. Politeness turns it into thousands of hosts that must be ready at every moment, and links turn it into a hundred thousand seen-tests a second.',
+    ['Little’s law sizes the fetchers', 'Politeness sizes the frontier', 'Links size the seen test', 'Same rate, bigger pages'])}
+  <div data-it="num">
+    <div class="kv" id="cr-num-out"></div>
+    <div class="panel g-hide" id="cr-num-in" style="margin-top:22px"></div>
   </div>
-</div></section>
-
-<section class="plate band" id="crawler-numbers"><div class="wrap">
-  ${plateHead(2, 'numbers', 'Politeness, not bandwidth, sets the shape',
-    'Start from the page rate. Politeness turns it into thousands of hosts that must be ready at every moment, and links turn it into a hundred thousand seen-tests a second. Drag the inputs and watch which number explodes.',
-    { t: 'IRLbot’s and Common Crawl’s figures are their own; fetch time and gap are sample inputs', rec: true })}
-  <div class="pgrid">
-    <div>
-      <div class="panel" id="cr-num-in"></div>
-      <div class="kv" id="cr-num-out" style="margin-top:18px"></div>
-      <p class="dim" style="font-size:14px;margin-top:14px">Assumed: a host may be asked again after ten times its last fetch; the seen set covers 30 days of crawling; a Bloom filter at 1 false positive in 10,000 costs 19.2 bits a URL, and an exact fingerprint 8 bytes.</p>
-    </div>
-    <aside class="notes">
-      <p><b>Little’s law sizes the fetchers.</b> Pages a second times seconds per fetch is how many requests are open at once: at 1,789 pages a second and half a second each, about 900.</p>
-      <p><b>Politeness sizes the frontier.</b> Each host takes one page per fetch-and-gap, so pages a second times that span is how many hosts must have URLs waiting at every moment: about 9,800 here.</p>
-      <p><b>Links size the seen test.</b> IRLbot parsed 394 billion links out of 6.38 billion pages, about 62 a page, and found 41.5 billion distinct URLs. At its rate that is 111,000 seen-tests a second, nearly all for URLs already known.</p>
-      <p><b>Same rate, bigger pages.</b> IRLbot in 2007 and Common Crawl in December 2025 both fetched about 1,790 pages a second. IRLbot downloaded about 22 KB a page; Common Crawl stores about 185 KB a page, uncompressed.</p>
-      <p><span class="rl">Redline.</span> Size the frontier in hosts, not URLs. A billion URLs on a hundred hosts cannot keep a thousand fetchers busy.</p>
-    </aside>
-  </div>
-</div></section>
-
-<section class="plate band" id="crawler-frontier"><div class="wrap">
-  ${plateHead(3, 'frontier', 'The frontier is a heap of hosts, each on its own clock',
+  ${recap(['<b>Pages a second times seconds a fetch</b> is how many requests are open at once: about 900 for IRLbot.',
+    '<b>Politeness multiplies that by the gap:</b> nearly 10,000 hosts must have a URL ready at every moment.',
+    '<b>Links multiply the page rate by 62:</b> over 100,000 seen-tests a second, nearly all for URLs already known.'],
+    null, 'IRLbot’s and Common Crawl’s figures are their own; fetch time and gap are sample inputs. Assumed: a host may be asked again after ten times its last fetch; the seen set covers 30 days of crawling; a Bloom filter at 1 false positive in 10,000 costs 19.2 bits a URL, and an exact fingerprint 8 bytes.')}`)}
+${lesson('crawler-frontier', `
+  ${intro('crawler-frontier', 'The frontier is a heap of hosts, each on its own clock',
     'One queue per host holds that host’s URLs. A heap holds one entry per queue: the moment its host may next be asked. A free fetcher always takes the host at the top of the heap.',
-    { t: 'The queue design is Mercator’s, as the IR textbook describes it; the gap of ten times the last fetch is the textbook’s rule of thumb' }, [1, 4])}
-  <div class="pgrid">
-    <figure>
+    ['One queue for everything', 'One queue that waits', 'A queue per host, on a heap'])}
+  <figure data-it="fr">
+    <div class="g-hide" style="margin-bottom:10px">
       <div class="row seg" role="group" aria-label="Queue design" id="cr-fr-mode">
         <button type="button" class="btn sm" data-m="fifo" aria-pressed="false">One queue</button>
         <button type="button" class="btn sm" data-m="wait" aria-pressed="false">One queue that waits</button>
@@ -306,25 +311,20 @@ const HTML = `
       </div>
       <label class="sl" style="margin-top:12px;max-width:420px"><span class="sl-top"><span>Gap after a fetch</span><span class="v" id="cr-fr-k-v"></span></span>
         <input type="range" id="cr-fr-k" min="1" max="20" step="1" value="10"></label>
-      <div id="cr-fr" style="margin-top:8px"></div>
-      <div class="kv" id="cr-fr-out" style="margin-top:12px"></div>
-      <figcaption>Four fetchers, five hosts, twenty seconds. The URLs arrive the way links do, bunched by host. Each bar is one request; carmine bars overlap another request to the same host, and dashed lines are the waits. One queue piles every fetcher onto one host, or, made to wait its turn, stalls them all behind it. A queue per host stays polite and keeps fetchers working, as long as many more hosts are ready than there are fetchers.</figcaption>
-    </figure>
-    <aside class="notes">
-      <p><b>One host, one queue.</b> A back queue only ever holds one host’s URLs, and only one of its URLs is out at a time, so a host never sees two requests at once.</p>
-      <p><b>The heap is the scheduler.</b> Its top is the host whose wait ends soonest. A free fetcher takes that host’s next URL, fetches it, and puts the host back due at the end of the fetch plus ten times its length.</p>
-      <p><b>More hosts than fetchers.</b> When the top host is still waiting, a fetcher sits idle. Mercator kept about three back queues per fetcher thread so that another host was nearly always ready.</p>
-      <p><b>Priority lives in front.</b> Front queues hold URLs by importance. When a back queue runs dry it refills from them, favouring high priority, and may take on a new host.</p>
-      <p><b>It lives on disk.</b> Each queue keeps its head and tail in memory and the rest in files, so it can grow without limit while reads and appends stay sequential.</p>
-      <p><b>The lease outlives the fetch.</b> Every fetch has a hard timeout of a minute, well inside a five-minute lease. A lease can only run out on a fetcher that has died, so a host never gets a second request while its first is open.</p>
-      <p><span class="rl">Redline.</span> Never remove a URL when a fetcher takes it. Lease it, and remove it once its page is stored, or a crash in between loses it.</p>
-    </aside>
-  </div>
-  <div class="sub">
-    <h3>Inside the frontier, one fetch at a time</h3>
-    <div class="pgrid">
-      <figure><div id="cr-fq"></div><div id="cr-fq-steps"></div></figure>
-      <div class="spec"><pre><code>front[1..F]  -- FIFO queues, by priority
+    </div>
+    <div id="cr-fr"></div>
+    <div class="kv" id="cr-fr-out" style="margin-top:12px"></div>
+  </figure>
+  ${recap(['<b>One queue per host, one heap of hosts.</b> The heap’s top is the host whose wait ends soonest.',
+    '<b>A host never sees two requests at once,</b> and between two it waits ten times its last fetch.',
+    '<b>Keep many more hosts ready than fetchers,</b> or fetchers idle while hosts wait.'],
+    [1], 'The queue design is Mercator’s, as the IR textbook describes it; the gap of ten times the last fetch is the textbook’s rule of thumb. The 40 URLs and five hosts are a sample.')}`)}
+${lesson('crawler-queues', `
+  ${intro('crawler-queues', 'Inside the frontier, one fetch at a time',
+    'Front queues sort URLs by priority, back queues hold one host each, and the heap says when each back queue’s host may next be asked. Follow one fetch through all three, then watch an empty queue take on a new host.',
+    ['A fetch, on lease', 'An empty queue refills', 'On disk, on lease', 'The whole algorithm'])}
+  <figure data-it="fq"><div id="cr-fq"></div><div id="cr-fq-steps"></div></figure>
+  <div data-it="spec" class="spec"><pre><code>front[1..F]  -- FIFO queues, by priority
 back[1..B]   -- FIFO queues, one host each
 heap         -- (due, back queue), one entry
              -- per back queue not in flight
@@ -353,166 +353,136 @@ refill(q):
     else:
       host_of[q] = host(u)
       back[q].push(u); return</code></pre></div>
-    </div>
-  </div>
-</div></section>
-
-<section class="plate band" id="crawler-hosts"><div class="wrap">
-  ${plateHead(4, 'hosts', 'Two questions before the first byte: where, and may I?',
+  ${recap(['<b>Lease, don’t remove.</b> A URL leaves its queue only once its page is stored.',
+    '<b>A host’s due time lives in the host table,</b> so it outlasts its queue emptying and refilling.',
+    '<b>A fetch timeout shorter than the lease</b> means a lease only runs out on a fetcher that has died.'],
+    [1, 3, 4], 'Front and back queues are Mercator’s, as the IR textbook describes them; the lease and the timeout are our reconstruction of a sound design.')}`)}
+${lesson('crawler-hosts', `
+  ${intro('crawler-hosts', 'Two questions before the first byte: where, and may I?',
     'Every fetch needs the host’s IP address and its robots.txt rules. Both are slow to get and rarely change, so the crawler keeps them in a host cache and asks the network only when an entry is missing or too old.',
-    { t: 'Robots rules as RFC 9309 states them; the resolver follows Mercator, as the IR textbook describes it' }, [1, 2])}
-  <div class="pgrid">
-    <figure>
-      <div class="row seg" role="group" aria-label="Scenario" id="cr-sq-scen">
-        <button type="button" class="btn sm" data-s="known" aria-pressed="true">A host it knows</button>
-        <button type="button" class="btn sm" data-s="new" aria-pressed="false">A new host</button>
-        <button type="button" class="btn sm" data-s="fail" aria-pressed="false">robots.txt fails</button>
-      </div>
-      <div id="cr-sq" style="margin-top:12px"></div>
-      <div id="cr-sq-steps"></div>
-    </figure>
-    <aside class="notes">
-      <p><b>Resolve ahead.</b> A lookup can take seconds, and standard resolver libraries block the thread that calls them. Most large crawlers run their own resolver, so lookups happen while fetchers work on hosts that are ready.</p>
-      <p><b>Retry with growing waits.</b> Mercator’s resolver tried about five times, its waits growing from one second to about 90, because some names take tens of seconds to resolve.</p>
-      <p><b>Cache failures too.</b> A name that does not resolve is remembered for a while, so a thousand links to a dead host cost one lookup, not a thousand.</p>
-      <p><b>Politeness by address as well as name.</b> Thousands of small sites can share one server. A cap on requests per IP address keeps one machine from carrying a whole hosting company’s share.</p>
-      <p><span class="rl">Redline.</span> Check robots.txt when a URL is fetched, not when it is found. A URL can wait in the frontier for weeks, and the rules can change meanwhile.</p>
-    </aside>
-  </div>
-  <div class="sub">
-    <h3>Reading robots.txt the way RFC 9309 says</h3>
-    <div class="pgrid">
-      <figure>
-        <div class="row seg" role="group" aria-label="What the robots.txt request returned" id="cr-rb-out">
-          <button type="button" class="btn sm" data-o="200" aria-pressed="true">200 with rules</button>
-          <button type="button" class="btn sm" data-o="404" aria-pressed="false">404</button>
-          <button type="button" class="btn sm" data-o="503" aria-pressed="false">503</button>
-          <button type="button" class="btn sm" data-o="timeout" aria-pressed="false">Timeout</button>
-          <button type="button" class="btn sm" data-o="redir" aria-pressed="false">Six redirects</button>
-        </div>
-        <div id="cr-rb" style="margin-top:12px"></div>
-        <label for="cr-rb-path" class="dim" style="font-size:14px;display:block;margin-top:12px">A path on shop.example</label>
-        <input type="text" id="cr-rb-path" value="/private/press/2025.html" spellcheck="false" autocomplete="off">
-        <div class="row" id="cr-rb-ex" style="margin-top:10px"></div>
-        <div class="brcap" id="cr-rb-res" aria-live="polite"></div>
-      </figure>
-      <aside class="notes">
-        <p><b>Longest match wins.</b> Of the rules whose path matches, the one with the most characters decides. If an Allow and a Disallow are equally long, Allow wins.</p>
-        <p><b>Two wildcards.</b> <code>*</code> matches any run of characters, and <code>$</code> at the end means the path must end there.</p>
-        <p><b>Errors decide the default.</b> A 4xx means there are no rules: fetch anything. A 5xx or a network error means the rules are unknown: fetch nothing.</p>
-        <p><b>Cache for a day at most,</b> and parse at least the first 500 KiB. <code>Crawl-delay</code> is not in the standard; Google ignores it, and some crawlers honour it.</p>
-      </aside>
+    ['A host it knows', 'A new host', 'Lookups that never block'])}
+  <figure data-it="seq">
+    <div class="row seg" role="group" aria-label="Scenario" id="cr-sq-scen">
+      <button type="button" class="btn sm" data-s="known" aria-pressed="true">A host it knows</button>
+      <button type="button" class="btn sm" data-s="new" aria-pressed="false">A new host</button>
     </div>
-  </div>
-</div></section>
-
-<section class="plate band" id="crawler-seen"><div class="wrap">
-  ${plateHead(5, 'seen', 'One spelling per URL, then a bit array that can say “definitely new”',
-    'Most links on a page lead somewhere the crawl already knows. Before a URL joins the frontier it is spelled one canonical way, reduced to a 64-bit fingerprint, and tested against every URL seen so far.',
-    { t: 'Normalization from RFC 3986; Bloom filters from Bloom, 1970; the batched disk check is IRLbot’s' }, [3, 4])}
-  <div class="pgrid">
-    <figure>
+    <div id="cr-sq"></div>
+    <div id="cr-sq-steps"></div>
+  </figure>
+  ${recap(['<b>Two answers before every fetch:</b> the address and the rules, each cached with its age.',
+    '<b>Never block a fetcher on a lookup.</b> Resolve ahead, retry with growing waits, and cache failures too.',
+    '<b>Judge the rules when fetching,</b> by a copy at most a day old.'],
+    [1, 2], 'The resolver follows Mercator, as the IR textbook describes it; a day is RFC 9309’s limit on caching robots.txt.')}`)}
+${lesson('crawler-robots', `
+  ${intro('crawler-robots', 'The longest rule decides, and an error means wait',
+    'A site’s robots.txt lists the paths a crawler may not fetch. RFC 9309 says how a path is matched against its rules, and what to do when the file cannot be read; the second matters as much as the first.',
+    ['Longest match wins', 'Two wildcards', 'When the file fails', 'A failure, step by step'])}
+  <figure data-it="rb">
+    <div class="g-hide" style="margin-bottom:12px">
+      <div class="row seg" role="group" aria-label="What the robots.txt request returned" id="cr-rb-out">
+        <button type="button" class="btn sm" data-o="200" aria-pressed="true">200 with rules</button>
+        <button type="button" class="btn sm" data-o="404" aria-pressed="false">404</button>
+        <button type="button" class="btn sm" data-o="503" aria-pressed="false">503</button>
+        <button type="button" class="btn sm" data-o="timeout" aria-pressed="false">Timeout</button>
+        <button type="button" class="btn sm" data-o="redir" aria-pressed="false">Six redirects</button>
+      </div>
+      <label for="cr-rb-path" class="dim" style="font-size:14px;display:block;margin-top:12px">A path on shop.example</label>
+      <input type="text" id="cr-rb-path" value="/private/press/2025.html" spellcheck="false" autocomplete="off">
+      <div class="row" id="cr-rb-ex" style="margin-top:10px"></div>
+    </div>
+    <div id="cr-rb"></div>
+    <div class="brcap g-hide" id="cr-rb-res" aria-live="polite"></div>
+  </figure>
+  <figure data-it="sf"><div id="cr-sf"></div><div id="cr-sf-steps"></div></figure>
+  ${recap(['<b>The longest matching rule decides;</b> between an Allow and a Disallow of equal length, Allow.',
+    '<b>A 4xx means no rules; a 5xx or a timeout means unknown rules,</b> and unknown means fetch nothing.',
+    '<b>A failed robots.txt delays a site; it never loses its URLs.</b> They wait in their queue until the rules can be read.'],
+    [2, 4], 'Matching and error handling as RFC 9309 states them; Crawl-delay as Google’s published interpretation describes it.')}`)}
+${lesson('crawler-seen', `
+  ${intro('crawler-seen', 'One spelling per URL, then a fingerprint',
+    'Most links on a page lead somewhere the crawl already knows. Before a URL joins the frontier it is spelled one canonical way and reduced to a 64-bit fingerprint, so every spelling of a page meets the same test.',
+    ['Same page, many spellings', 'Relative links and escapes', 'Then a fingerprint'])}
+  <figure data-it="nm">
+    <div class="g-hide" style="margin-bottom:12px">
       <label for="cr-nm-in" class="dim" style="font-size:14px">A link as found on a page</label>
       <input type="text" id="cr-nm-in" spellcheck="false" autocomplete="off">
       <div class="row" id="cr-nm-ex" style="margin-top:10px"></div>
-      <ol class="plan" id="cr-nm-steps" style="margin-top:12px"></ol>
-      <div class="brcap" id="cr-nm-key" aria-live="polite"></div>
-    </figure>
-    <aside class="notes">
-      <p><b>Same page, many spellings.</b> Case in the host, a default port, a fragment, <code>./</code> and <code>../</code>, needless escapes: none of them changes what the server returns. Each rule here is from RFC 3986, so it is safe for every site.</p>
-      <p><b>Riskier rules are a choice.</b> Many crawlers also drop session ids or sort query parameters. Those can merge URLs that really differ, so they are applied per site, by rule.</p>
-      <p><b>Then a fingerprint.</b> 8 bytes stand in for a URL that averages far more, and fingerprints sort, merge and compare fast.</p>
-      <p><b>Collisions are a choice too.</b> Among ten billion URLs, about three pairs share a 64-bit fingerprint, and each pair is treated as one URL. 128 bits make that negligible, at twice the space.</p>
-    </aside>
-  </div>
-  <div class="sub">
-    <h3>A Bloom filter: a few bits per URL that say “definitely new” or “maybe seen”</h3>
-    <div class="pgrid">
-      <figure>
-        <div class="row" id="cr-bf-act" role="group" aria-label="Bloom filter actions">
-          <button type="button" class="btn sm" data-b="add">Add the next URL</button>
-          <button type="button" class="btn sm" data-b="new">Test a new URL</button>
-          <button type="button" class="btn sm" data-b="old">Test an added URL</button>
-          <button type="button" class="btn sm" data-b="fp">Find a false positive</button>
-          <button type="button" class="btn sm" data-b="reset">Empty it</button>
-        </div>
-        <div id="cr-bf" style="margin-top:12px;min-height:0"></div>
-        <p class="cap" id="cr-bf-cap" aria-live="polite" style="margin-top:8px"></p>
-        <div class="panel" style="margin-top:14px"><div class="sliders" id="cr-bf-sl"></div><div class="kv" id="cr-bf-out" style="margin-top:14px"></div></div>
-      </figure>
-      <aside class="notes">
-        <p><b>Add:</b> hash the URL k ways and set those k bits. <b>Test:</b> if any of its k bits is 0, the URL is definitely new. If all are 1, it was probably added, or other URLs happened to set the same bits.</p>
-        <p><b>The arithmetic.</b> With m bits for n URLs and k hashes, the false-positive rate is about (1 − e<sup>−kn/m</sup>)<sup>k</sup>, lowest at k = 0.69 m/n. Ten bits a URL give 1%; 19 give 0.01%.</p>
-        <p><b>A false positive loses a page.</b> Reading “maybe seen” as “seen” drops a new URL for good. At 0.01%, over IRLbot’s 41.5 billion new URLs, a filter-only crawler would silently skip about 4 million pages.</p>
-        <p><b>So the filter only answers “new”.</b> A definite “new” skips the disk entirely. A “maybe” goes to the exact set: sorted fingerprints on disk, checked in batches, with a cache of popular URLs in front, as Mercator had.</p>
-        <p><b>Batch, sort, merge.</b> 111,000 checks a second are too many for a disk to answer one at a time. IRLbot’s DRUM collects checks into buckets, sorts each, and answers a whole bucket with one sequential pass over its part of the disk file. The sort also puts two copies of one new URL side by side, so it leaves the batch once.</p>
-        <p><span class="rl">Redline.</span> A seen set that wrongly says “seen” loses data silently. Choose the fingerprint size and filter rate for a loss you can name, and write the number down.</p>
-      </aside>
     </div>
+    <p class="g-only" id="cr-nm-raw"></p>
+    <ol class="plan" id="cr-nm-list"></ol>
+    <div class="brcap" id="cr-nm-key" aria-live="polite"></div>
+  </figure>
+  ${recap(['<b>One page, many spellings.</b> Normalize every link by RFC 3986’s safe rules before testing it.',
+    '<b>Riskier rules are per site,</b> because they can merge URLs that really differ.',
+    '<b>A 64-bit fingerprint stands in for the URL;</b> its rare collisions are a loss you choose and can count.'],
+    [3], 'Normalization from RFC 3986, section 6; the collision count is the birthday bound for ten billion 64-bit fingerprints.')}`)}
+${lesson('crawler-bloom', `
+  ${intro('crawler-bloom', 'A few bits per URL that can say “definitely new”',
+    'The seen test runs over a hundred thousand times a second, against tens of billions of URLs. A Bloom filter answers most of those tests from memory, in a few bits a URL. The trick is to trust only the answer it can give for certain.',
+    ['Add and test', 'A false positive', 'The arithmetic', 'Only “new” is trusted'])}
+  <figure data-it="bf">
+    <div class="row g-hide" id="cr-bf-act" role="group" aria-label="Bloom filter actions" style="margin-bottom:12px">
+      <button type="button" class="btn sm" data-b="add">Add the next URL</button>
+      <button type="button" class="btn sm" data-b="new">Test a new URL</button>
+      <button type="button" class="btn sm" data-b="old">Test an added URL</button>
+      <button type="button" class="btn sm" data-b="fp">Find a false positive</button>
+      <button type="button" class="btn sm" data-b="reset">Empty it</button>
+    </div>
+    <div id="cr-bf"></div>
+    <p class="cap g-hide" id="cr-bf-cap" aria-live="polite" style="margin-top:8px"></p>
+  </figure>
+  <div data-it="bfm">
+    <div class="kv" id="cr-bf-out"></div>
+    <div class="panel g-hide" style="margin-top:22px"><div class="sliders" id="cr-bf-sl"></div></div>
   </div>
-</div></section>
-
-<section class="plate band" id="crawler-dupes"><div class="wrap">
-  ${plateHead(6, 'dupes', 'Different addresses, the same page',
+  ${recap(['<b>Any of its bits 0 means definitely new;</b> all of them 1 means only maybe seen.',
+    '<b>Trust only “new”.</b> Every “maybe” goes to the exact set on disk, checked in sorted batches.',
+    '<b>A false positive is a page lost for good,</b> so choose the rate for a loss you can name.'],
+    [3, 4], 'Bloom filters from Bloom, 1970; the batched disk check, DRUM, is IRLbot’s; the cache of popular URLs is Mercator’s.')}`)}
+${lesson('crawler-dupes', `
+  ${intro('crawler-dupes', 'Different addresses, the same page',
     'Mirrors, print views, tracking parameters and boilerplate put one page at many URLs. A digest of the bytes catches exact copies. Simhash catches pages that differ only in a date or an advert.',
-    { t: 'Simhash is Charikar’s; 64-bit fingerprints within 3 bits is Google’s setting, from Manku, Jain and Das Sarma' }, [5])}
-  <div class="pgrid">
-    <figure>
-      <div class="row seg" role="group" aria-label="Page B is" id="cr-sh-ed">
-        <button type="button" class="btn sm" data-e="same" aria-pressed="false">An exact copy</button>
-        <button type="button" class="btn sm" data-e="date" aria-pressed="true">A new date</button>
-        <button type="button" class="btn sm" data-e="ad" aria-pressed="false">A different advert</button>
-        <button type="button" class="btn sm" data-e="para" aria-pressed="false">A rewritten paragraph</button>
-        <button type="button" class="btn sm" data-e="other" aria-pressed="false">Another story</button>
-      </div>
-      <div id="cr-sh" style="margin-top:12px"></div>
-      <div class="brcap" id="cr-sh-cap" aria-live="polite"></div>
-      <details class="tv" style="margin-top:12px"><summary>Read page A and page B</summary><div class="pgrid even" style="margin-top:10px"><p id="cr-sh-a" style="font-size:15px"></p><p id="cr-sh-b" style="font-size:15px"></p></div></details>
-    </figure>
-    <aside class="notes">
-      <p><b>Exact copies first.</b> The payload’s digest is ${Book.blockLink('content-addressing', 'content addressing')}, as in Dropbox: equal bytes, equal name. One lookup in the digest index catches a byte-identical page before anything else runs.</p>
-      <p><b>A plain hash cannot see “nearly”.</b> Change one byte and a cryptographic hash changes completely. Simhash is built the other way round: similar inputs give similar outputs.</p>
-      <p><b>Building one.</b> Split the page into features, here pairs of words. Hash each to 64 bits. For each bit position, add 1 for every feature whose hash has a 1 there and subtract 1 for every 0. The sign of each sum is one bit of the fingerprint.</p>
-      <p><b>At web scale</b> Google found 64-bit fingerprints within 3 bits of each other the right test for about 8 billion pages.</p>
-      <p><b>Finding the neighbours.</b> Cut the 64 bits into four blocks of 16. Two fingerprints at most 3 bits apart differ in at most 3 blocks, so at least one block matches exactly. Index every fingerprint by each block, and four exact lookups find every candidate.</p>
-      <p><span class="rl">Redline.</span> Simhash is a heuristic. Use a match to mark a page, never to delete one.</p>
-    </aside>
-  </div>
-</div></section>
-
-<section class="plate band" id="crawler-store"><div class="wrap">
-  ${plateHead(7, 'store', 'Pages go into append-only files, and repeats become pointers',
+    ['Exact copies first', 'A hash that sees “nearly”', 'Finding the neighbours'])}
+  <figure data-it="sh">
+    <div class="row seg g-hide" role="group" aria-label="Page B is" id="cr-sh-ed" style="margin-bottom:12px">
+      <button type="button" class="btn sm" data-e="same" aria-pressed="false">An exact copy</button>
+      <button type="button" class="btn sm" data-e="date" aria-pressed="true">A new date</button>
+      <button type="button" class="btn sm" data-e="ad" aria-pressed="false">A different advert</button>
+      <button type="button" class="btn sm" data-e="para" aria-pressed="false">A rewritten paragraph</button>
+      <button type="button" class="btn sm" data-e="other" aria-pressed="false">Another story</button>
+    </div>
+    <div id="cr-sh"></div>
+    <div class="brcap g-hide" id="cr-sh-cap" aria-live="polite"></div>
+    <details class="tv" style="margin-top:12px"><summary>Read page A and page B</summary><div class="pgrid even" style="margin-top:10px"><p id="cr-sh-a" style="font-size:15px"></p><p id="cr-sh-b" style="font-size:15px"></p></div></details>
+  </figure>
+  ${recap(['<b>Exact copies by digest:</b> one lookup, before anything else runs.',
+    '<b>Near-copies by simhash:</b> similar pages get fingerprints a few bits apart.',
+    '<b>Blocks make the search exact:</b> within 3 bits, one of four 16-bit blocks must match.'],
+    [5], 'Simhash is Charikar’s; 64-bit fingerprints within 3 bits is Google’s setting, from Manku, Jain and Das Sarma.')}`)}
+${lesson('crawler-store', `
+  ${intro('crawler-store', 'Pages go into append-only files, and repeats become pointers',
     'Every response is appended, headers and all, as one record in a large WARC file. A repeat of content already stored becomes a short revisit record that points at the first copy, and an index says where every URL’s records live.',
-    { t: 'WARC is the ISO 28500 standard; revisit records and CDX indexes are how the Internet Archive and Common Crawl use it; the shared digest index is a reconstruction', rec: true }, [4, 5])}
-  <div class="pgrid">
-    <figure>
-      <div class="row seg" role="group" aria-label="Record" id="cr-wc-pick"></div>
-      <div id="cr-wc" style="margin-top:12px"></div>
-      <pre class="spec" id="cr-wc-rec" style="margin-top:10px"></pre>
-      <figcaption>One WARC file, records in the order they were written. Pick a record to read its header. The revisit record holds new headers and a date, and points at the response whose payload it repeats.</figcaption>
-    </figure>
-    <aside class="notes">
-      <p><b>Reused: blob packing.</b> Many small objects go into a few big append-only files, with an index of where each one starts: Dropbox’s ${Book.blockLink('blob-packing', 'blob packing')}. A crawl writes the same shape in a standard format, so any archive tool can read it.</p>
-      <p><b>Reused: content addressing.</b> The payload digest names the content. A digest already in the index means the bytes are stored; only the pointer is new.</p>
-      <p><b>One digest, one owner.</b> The digest index is split across machines by the digest itself, as hosts are by name, so a copy of a page on any host finds the first one.</p>
-      <p><b>Data, then pointer.</b> A digest is registered only once its record is on disk, so a revisit can never point at nothing. Two copies stored in the same instant are both kept in full: a rare waste, never a loss.</p>
-      <p><b>One record, one gzip member.</b> Each record is compressed on its own, so a reader can seek to an offset and decompress just that record.</p>
-      <p><b>The index is separate.</b> A CDX line maps a URL, written host-first and reversed so a site’s pages sort together, and a time to a file, an offset and a length.</p>
-      <p><b>The commit point.</b> A fetch is done once its record is on disk. Only then are the page’s links handed on and its URL removed from the frontier.</p>
-      <p><span class="rl">Redline.</span> Never rewrite a WARC file. Close it at a set size and from then on only read it, copy it and check it.</p>
-    </aside>
-  </div>
-  <div class="spec" style="margin-top:20px"><pre><code>-- the CDX index: URL key, time -> where the record is
+    ['One file, many records', 'A revisit record', 'Data, then pointer', 'The index'])}
+  <figure data-it="wc">
+    <div class="row seg g-hide" role="group" aria-label="Record" id="cr-wc-pick" style="margin-bottom:12px"></div>
+    <div id="cr-wc"></div>
+    <pre class="spec wc-rec g-hide" style="margin-top:10px"></pre>
+  </figure>
+  <div data-it="hdr"><p class="kick" id="cr-wc-which"></p><pre class="spec wc-rec"></pre></div>
+  <div data-it="cdx" class="spec"><pre><code>-- the CDX index: URL key, time -> where the record is
 org,example)/a/b.html   20251204101500  crawl-00042.warc.gz  917331201  14882
 example,mirror)/b.html  20251204101641  crawl-00042.warc.gz  917402133    611  revisit</code></pre></div>
-</div></section>
-
-<section class="plate band" id="crawler-split"><div class="wrap">
-  ${plateHead(8, 'split', 'Split the web by host, and move as few hosts as possible',
+  ${recap(['<b>Append one record per response,</b> headers and all, into big files that are never rewritten.',
+    '<b>A repeat becomes a revisit record:</b> a few hundred bytes pointing at the first copy.',
+    '<b>Data, then pointer.</b> A digest is registered, and a fetch counts as done, only once its record is on disk.'],
+    [4, 5], 'WARC is the ISO 28500 standard; revisit records and CDX indexes are how the Internet Archive and Common Crawl use it; the shared digest index is our reconstruction.')}`)}
+${lesson('crawler-split', `
+  ${intro('crawler-split', 'Split the web by host, and move as few hosts as possible',
     'No single machine can hold the frontier, so hosts are divided among machines. Every URL of a host goes to the machine that owns the host, so politeness, robots.txt and DNS stay local, and only links cross the network.',
-    { t: 'Splitting a crawl among machines by consistent hashing is UbiCrawler’s published design; the hand-over rules are a reconstruction', rec: true }, [1, 4])}
-  <div class="pgrid">
-    <figure>
+    ['Why the host is the unit', 'Hash mod N', 'A hash ring', 'Links and hand-overs'])}
+  <figure data-it="why"><div id="cr-why"></div></figure>
+  <figure data-it="rg">
+    <div class="g-hide" style="margin-bottom:10px">
       <div class="row seg" role="group" aria-label="Assignment" id="cr-rg-mode">
         <button type="button" class="btn sm" data-m="ring" aria-pressed="true">Hash ring</button>
         <button type="button" class="btn sm" data-m="mod" aria-pressed="false">Hash mod N</button>
@@ -523,38 +493,21 @@ example,mirror)/b.html  20251204101641  crawl-00042.warc.gz  917402133    611  r
         <button type="button" class="btn sm" data-a="reset">Reset</button>
       </div>
       <label class="sl" style="margin-top:12px;max-width:420px"><span class="sl-top"><span>Points on the ring per machine</span><span class="v" id="cr-rg-v-v"></span></span>
-        <input type="range" id="cr-rg-v" min="1" max="64" step="1" value="16"></label>
-      <div id="cr-rg" style="margin-top:8px"></div>
-      <div class="kv" id="cr-rg-out" style="margin-top:12px"></div>
-      <figcaption>48 hosts, each owned by one machine, named by a letter. Carmine marks hosts that moved in the last change. On the ring, a host belongs to the first machine point clockwise from its own hash.</figcaption>
-    </figure>
-    <aside class="notes">
-      <p><b>Split by host, not by URL.</b> Hash whole URLs and every machine fetches from every site, so politeness would need machines to agree before each request. Hash the host and one machine owns each site.</p>
-      <p><b>Consistent hashing.</b> Each machine takes many points on a ring. A new machine takes over only the arcs just before its points, about 1/N of all hosts. With one point each, shares are lopsided; with dozens, they even out. Drag the slider to see it.</p>
-      <p><b>Links travel in batches.</b> A link to a host another machine owns goes into an outbox and is sent with others. Links to very popular pages need not travel at all: every machine meets them anyway.</p>
-      <p><b>Hand over carefully.</b> A machine fetches its hosts only while it holds a lease on them. When a host moves, the old owner stops fetching it, then sends its queue and its last fetch time, and the new owner waits out the gap before its first request. Each hand-over carries the ring’s version, so a machine with an old ring cannot take a host back.</p>
-      <p><span class="rl">Redline.</span> Hash mod N moves nearly every host when N changes, and every move resets a host’s timer and ships its queue.</p>
-    </aside>
-  </div>
-  <div class="sub">
-    <h3>Why the host is the unit</h3>
-    <figure style="max-width:760px">
-      <div class="row seg" role="group" aria-label="Split" id="cr-why-mode">
-        <button type="button" class="btn sm" data-m="url" aria-pressed="false">Split by URL</button>
-        <button type="button" class="btn sm" data-m="host" aria-pressed="true">Split by host</button>
-      </div>
-      <div id="cr-why" style="margin-top:12px"></div>
-      <figcaption>Three crawler machines and two sites. Each line is a machine that may send requests to a site.</figcaption>
-    </figure>
-  </div>
-</div></section>
-
-<section class="plate band" id="crawler-flow"><div class="wrap">
-  ${plateHead(9, 'flow', 'Links arrive faster than pages can be fetched',
+        <input type="range" id="cr-rg-v" min="1" max="64" step="1" value="32"></label>
+    </div>
+    <div id="cr-rg"></div>
+    <div class="kv" id="cr-rg-out" style="margin-top:12px"></div>
+  </figure>
+  ${recap(['<b>Split by host,</b> so politeness, robots.txt and DNS stay on one machine and only links travel.',
+    '<b>Consistent hashing moves about 1/N of the hosts</b> when a machine joins or leaves; hash mod N moves nearly all.',
+    '<b>Hand a host over on a lease:</b> the old owner stops before the new one starts.'],
+    [1, 4], 'Splitting a crawl among machines by consistent hashing is UbiCrawler’s published design; the outbox and the hand-over rules are our reconstruction. The 48 hosts are a sample.')}`)}
+${lesson('crawler-flow', `
+  ${intro('crawler-flow', 'Links arrive faster than pages can be fetched',
     'Every page fetched yields dozens of links and several new URLs, so the work waiting grows faster than the work done. Every queue between stages gets a limit, and what happens at the limit is decided in advance.',
-    { t: 'Per-site budgets are IRLbot’s; the queue limits and this model are a reconstruction', rec: true }, [6, 4])}
-  <div class="pgrid">
-    <figure>
+    ['No limits', 'Limits that block', 'Limits, and spill to disk', 'Traps and budgets'])}
+  <figure data-it="fl">
+    <div class="g-hide" style="margin-bottom:10px">
       <div class="row seg" role="group" aria-label="Queue policy" id="cr-fl-mode">
         <button type="button" class="btn sm" data-m="none" aria-pressed="false">No limits</button>
         <button type="button" class="btn sm" data-m="block" aria-pressed="false">Limits that block</button>
@@ -562,110 +515,99 @@ example,mirror)/b.html  20251204101641  crawl-00042.warc.gz  917402133    611  r
       </div>
       <label class="sl" style="margin-top:12px;max-width:420px"><span class="sl-top"><span>Parser speed, against the fetch rate</span><span class="v" id="cr-fl-p-v"></span></span>
         <input type="range" id="cr-fl-p" min="50" max="150" step="5" value="80"></label>
-      <div id="cr-fl" style="margin-top:8px"></div>
-      <div class="kv" id="cr-fl-out" style="margin-top:12px"></div>
-      <figcaption>Six hours of one crawler machine with 16 GB of memory, fetching up to 1,800 pages a second. Each page parsed yields 6.5 new URLs, IRLbot’s ratio, and each fetch uses one up. Assumed: a page waiting for the parser holds 100 KB, a URL in the frontier 100 bytes, and the rest of the crawler 4 GB; the limits are 2 GB of waiting pages and 4 GB of URLs.</figcaption>
-    </figure>
-    <aside class="notes">
-      <p><b>Fetching is the bottleneck by design.</b> Politeness caps the page rate; every stage after the fetch must keep up with it, or say that it cannot.</p>
-      <p><b>A full queue pushes back.</b> When the parse queue is full, fetchers wait for room instead of piling more pages into memory. The crawl slows to its slowest stage, and memory stays put.</p>
-      <p><b>The frontier must not block.</b> It grows by design, about 5.5 URLs for every page fetched. If it refused URLs when full, the parser would stop, then the fetchers, and nothing would ever drain it. It spills to disk instead.</p>
-      <p><b>Traps get a budget.</b> A site can generate new URLs forever. IRLbot gave each site a budget of pages that grows with how many other sites link to it; URLs beyond the budget wait behind everyone else’s.</p>
-      <p><b>Shedding is a rule.</b> When even disk runs short, the lowest-priority URLs are dropped by rule and counted, so the loss is chosen and visible.</p>
-      <p><span class="rl">Redline.</span> A queue without a limit is a crash on a timer.</p>
-    </aside>
-  </div>
-</div></section>
-
-<section class="plate band" id="crawler-plug"><div class="wrap">
-  ${plateHead(10, 'plug', 'Pull the plug at any moment in the life of one URL',
-    'One fetch crosses the frontier, the page store, the seen set and another machine, in a fixed order. Cut the power at any of eight moments and see what is left behind, what recovery does with it, and what would break if the order were reversed.',
-    { t: 'Crash points and recovery rules are our reconstruction of a sound design', rec: true })}
-  <div class="pgrid">
-    <figure>${CRASH.map((c, i) => `<span class="anchor" id="crawler-plug-${i + 1}"></span>`).join('')}
-      <div class="row seg" role="group" aria-label="View" id="cr-pl-view">
-        <button type="button" class="btn sm" data-v="crash" aria-pressed="true">At the crash</button>
-        <button type="button" class="btn sm" data-v="after" aria-pressed="false">After recovery</button>
-        <button type="button" class="btn sm" data-v="broken" aria-pressed="false">If the rule were broken</button>
-      </div>
-      <div id="cr-pl" style="margin-top:12px"></div>
-      <div class="key" id="cr-pl-key"></div>
-      <div class="brcap" id="cr-pl-cap" aria-live="polite"></div>
-    </figure>
-    <div class="fails" id="cr-pl-list" role="group" aria-label="Crash points"></div>
-  </div>
-</div></section>
-
-<section class="plate band" id="crawler-break"><div class="wrap">
-  ${plateHead(11, 'break', 'Break a part: every failure lands on a rule',
-    'Pick a failure. The drawing shows what stops and what carries on; the text says how the failure is noticed and which rule keeps each promise.',
-    { t: 'The back-off and robots.txt rules follow Google’s and RFC 9309’s published behaviour; the rest is standard practice', rec: true })}
-  <div class="pgrid">
-    <figure>${FAILS.map(f => `<span class="anchor" id="crawler-break-${f.id}"></span>`).join('')}
-      <div id="cr-br"></div><div class="brcap" id="cr-br-cap" aria-live="polite"></div></figure>
-    <div class="fails" id="cr-br-list" role="group" aria-label="Failures"></div>
-  </div>
-</div></section>
-
-<section class="plate band" id="crawler-summary"><div class="wrap">
-  ${plateHead(12, 'summary', 'What you can build now',
+    </div>
+    <div id="cr-fl"></div>
+    <div class="kv" id="cr-fl-out" style="margin-top:12px"></div>
+  </figure>
+  ${recap(['<b>Every queue gets a limit,</b> and a rule for what happens there: wait, spill or shed.',
+    '<b>The frontier spills to disk and never blocks,</b> because it grows by design.',
+    '<b>A budget per site</b> keeps one site’s endless links from filling the frontier.'],
+    [6, 4], 'Per-site budgets are IRLbot’s; the queue limits and this model are our reconstruction. Assumed: a page waiting for the parser holds 100 KB, a URL in the frontier 100 bytes and the rest of the crawler 4 GB; the limits are 2 GB of waiting pages and 4 GB of URLs; each page parsed yields 6.5 new URLs, IRLbot’s ratio.')}`)}
+${lesson('crawler-plug', `
+  ${intro('crawler-plug', 'Pull the plug at any moment of one fetch',
+    'One fetch crosses the frontier, the page store and the seen set in a fixed order. Cut the power at four moments and see what is left behind, what recovery does with it, and what would break if the order were reversed.',
+    CRASH.slice(0, 4).map(c => c.s))}
+  <figure data-it="pl"><div id="cr-pl"></div><div class="key" id="cr-pl-key"></div></figure>
+  ${recap(['<b>Lease a URL, and remove it only once its page is stored</b> and its links are handed on.',
+    '<b>A fetch counts once its record is on disk.</b> Until then, repeating it is safe.',
+    '<b>A repeat costs a fetch, not a copy:</b> the digest index turns it into a revisit record.'],
+    tested(CRASH.slice(0, 4)), 'Crash points and recovery rules are our reconstruction of a sound design.', 'Promises tested here')}`)}
+${lesson('crawler-restart', `
+  ${intro('crawler-restart', 'Pull the plug while links are handed on, and on a restart',
+    'The page is stored. Now its links go to the frontier, the seen set and another machine; then the whole machine restarts, once in the middle of a crawl and once after two days off.',
+    CRASH.slice(4).map(c => c.s))}
+  <figure data-it="pl"><div id="cr-rs"></div><div class="key" id="cr-rs-key"></div></figure>
+  ${recap(['<b>Queue a URL durably, then mark it seen,</b> and bring the seen set up to date from the queue’s log after a crash.',
+    '<b>Keep a link in the outbox until its owner acknowledges it;</b> receiving it twice must be harmless.',
+    '<b>After a restart assume every host was just asked,</b> and fetch robots.txt again when a copy is past a day old.'],
+    tested(CRASH.slice(4)), 'Crash points and recovery rules are our reconstruction of a sound design.', 'Promises tested here')}`)}
+${lesson('crawler-break', `
+  ${intro('crawler-break', 'Break a part: every failure lands on a rule',
+    `${FAILS.length} failures, one at a time. Each shows what stops and what carries on, how the failure is noticed, and which rule from an earlier lesson keeps the promises.`,
+    FAIL_GROUPS.map(([g, name]) => `${name}<span class="dim">, ${FAILS.filter(f => f.g === g).length} failures</span>`))}
+  <figure data-it="br"><div id="cr-br"></div><div class="brcap brmeta" id="cr-br-cap"></div></figure>
+  ${recap(['<b>Every failure lands on a rule</b> from an earlier lesson; none needed a new mechanism.',
+    '<b>A struggling site gets fewer requests, not more,</b> and its URLs wait instead of vanishing.',
+    '<b>When in doubt, wait or fetch again;</b> never fetch on rules or leases you cannot trust.'],
+    tested(FAILS), 'The back-off and robots.txt rules follow Google’s and RFC 9309’s published behaviour; the rest is standard practice.', 'Promises tested here')}`)}
+${lesson('crawler-summary', `
+  ${intro('crawler-summary', 'What you can build now',
     'Six building blocks came out of this system. Each returns in later systems, wherever work must be scheduled fairly, remembered compactly or split across machines.', null)}
-  <div class="cards" id="cr-cards"></div>
-  <div class="pgrid even" style="margin-top:32px">
-    <div>
-      <h3 style="font-size:19px;margin-bottom:8px">What a real crawler adds</h3>
-      <ul class="plain">
-        <li>Revisit scheduling: pages that change often are fetched again sooner, and a conditional request lets an unchanged page answer 304 instead of resending itself.</li>
-        <li>Sitemaps, which list a site’s URLs with their last-change dates, as a second source of URLs.</li>
-        <li>Rendering in a headless browser, for pages that build their content in JavaScript.</li>
-        <li>Spam and quality scores that decide which URLs earn a place in the frontier at all.</li>
-        <li>A crawl rate per site that rises while the site answers quickly and falls on errors, as Google describes for its own crawler.</li>
-        <li>A published user-agent token and address ranges, so sites can tell the real crawler from impostors.</li>
-      </ul>
-    </div>
-    <div>
-      <h3 style="font-size:19px;margin-bottom:8px">Sources</h3>
-      <ul class="plain src">
-        <li><a href="https://doi.org/10.1023/A:1019213109274">Mercator: a scalable, extensible web crawler</a>, Heydon and Najork, World Wide Web, 1999</li>
-        <li><a href="https://nlp.stanford.edu/IR-book/html/htmledition/the-url-frontier-1.html">The URL frontier</a> and <a href="https://nlp.stanford.edu/IR-book/html/htmledition/dns-resolution-1.html">DNS resolution</a>, Introduction to Information Retrieval, Manning, Raghavan and Schütze, 2008</li>
-        <li><a href="https://doi.org/10.1145/1541822.1541823">IRLbot: scaling to 6 billion pages and beyond</a>, Lee, Leonard, Wang and Loguinov, ACM Transactions on the Web, 2009 (WWW 2008)</li>
-        <li><a href="https://archives.iw3c2.org/www2002/CDROM/poster/162.html">UbiCrawler: scalability and fault-tolerance issues</a>, Boldi, Codenotti, Santini and Vigna, WWW 2002</li>
-        <li><a href="https://archives.iw3c2.org/www2002/CDROM/refereed/108/">Parallel crawlers</a>, Cho and Garcia-Molina, WWW 2002</li>
-        <li><a href="https://www.www2007.cpsc.ucalgary.ca/papers/paper215.pdf">Detecting near-duplicates for web crawling</a>, Manku, Jain and Das Sarma, WWW 2007</li>
-        <li><a href="https://doi.org/10.1145/509907.509965">Similarity estimation techniques from rounding algorithms</a>, Charikar, STOC 2002</li>
-        <li><a href="https://doi.org/10.1145/362686.362692">Space/time trade-offs in hash coding with allowable errors</a>, Bloom, Communications of the ACM, 1970</li>
-        <li><a href="https://www.rfc-editor.org/rfc/rfc9309">RFC 9309: Robots Exclusion Protocol</a>, IETF, 2022</li>
-        <li><a href="https://www.rfc-editor.org/rfc/rfc3986#section-6">RFC 3986, section 6: normalization and comparison</a>, IETF, 2005</li>
-        <li><a href="https://developers.google.com/search/docs/crawling-indexing/robots/robots_txt">How Google interprets the robots.txt specification</a>, Google Search Central</li>
-        <li><a href="https://developers.google.com/search/docs/crawling-indexing/large-site-managing-crawl-budget">Managing your crawl budget</a>, Google Search Central</li>
-        <li><a href="https://iipc.github.io/warc-specifications/specifications/warc-format/warc-1.1/">The WARC format 1.1</a>, IIPC (ISO 28500:2017)</li>
-        <li><a href="https://blog.commoncrawl.org/blog/december-2025-crawl-archive-now-available">December 2025 crawl archive now available</a>, Common Crawl, 2025</li>
-        <li><a href="https://googleblog.blogspot.com/2008/07/we-knew-web-was-big.html">We knew the web was big</a>, Alpert and Hajaj, Official Google Blog, 2008</li>
-        <li><a href="https://github.com/internetarchive/heritrix3/wiki/Politeness-parameters">Politeness parameters</a>, Heritrix, the Internet Archive’s crawler</li>
-      </ul>
-    </div>
+  <div data-it="cards" class="cards" id="cr-cards"></div>
+  <div data-it="adds" class="sum-l">
+    <h3>What a real crawler adds</h3>
+    <ul class="plain">
+      <li>Revisit scheduling: pages that change often are fetched again sooner, and a conditional request lets an unchanged page answer 304 instead of resending itself.</li>
+      <li>Sitemaps, which list a site’s URLs with their last-change dates, as a second source of URLs.</li>
+      <li>Rendering in a headless browser, for pages that build their content in JavaScript.</li>
+      <li>Spam and quality scores that decide which URLs earn a place in the frontier at all.</li>
+      <li>A crawl rate per site that rises while the site answers quickly and falls on errors, as Google describes for its own crawler.</li>
+      <li>A published user-agent token and address ranges, so sites can tell the real crawler from impostors.</li>
+    </ul>
   </div>
-  ${Book.nextSheet('crawler')}
-</div></section>`;
+  <div data-it="src" class="sum-l">
+    <h3>Sources</h3>
+    <ul class="plain src">
+      <li><a href="https://doi.org/10.1023/A:1019213109274">Mercator: a scalable, extensible web crawler</a>, Heydon and Najork, World Wide Web, 1999</li>
+      <li><a href="https://nlp.stanford.edu/IR-book/html/htmledition/the-url-frontier-1.html">The URL frontier</a> and <a href="https://nlp.stanford.edu/IR-book/html/htmledition/dns-resolution-1.html">DNS resolution</a>, Introduction to Information Retrieval, Manning, Raghavan and Schütze, 2008</li>
+      <li><a href="https://doi.org/10.1145/1541822.1541823">IRLbot: scaling to 6 billion pages and beyond</a>, Lee, Leonard, Wang and Loguinov, ACM Transactions on the Web, 2009 (WWW 2008)</li>
+      <li><a href="https://archives.iw3c2.org/www2002/CDROM/poster/162.html">UbiCrawler: scalability and fault-tolerance issues</a>, Boldi, Codenotti, Santini and Vigna, WWW 2002</li>
+      <li><a href="https://archives.iw3c2.org/www2002/CDROM/refereed/108/">Parallel crawlers</a>, Cho and Garcia-Molina, WWW 2002</li>
+      <li><a href="https://www.www2007.cpsc.ucalgary.ca/papers/paper215.pdf">Detecting near-duplicates for web crawling</a>, Manku, Jain and Das Sarma, WWW 2007</li>
+      <li><a href="https://doi.org/10.1145/509907.509965">Similarity estimation techniques from rounding algorithms</a>, Charikar, STOC 2002</li>
+      <li><a href="https://doi.org/10.1145/362686.362692">Space/time trade-offs in hash coding with allowable errors</a>, Bloom, Communications of the ACM, 1970</li>
+      <li><a href="https://www.rfc-editor.org/rfc/rfc9309">RFC 9309: Robots Exclusion Protocol</a>, IETF, 2022</li>
+      <li><a href="https://www.rfc-editor.org/rfc/rfc3986#section-6">RFC 3986, section 6: normalization and comparison</a>, IETF, 2005</li>
+      <li><a href="https://developers.google.com/search/docs/crawling-indexing/robots/robots_txt">How Google interprets the robots.txt specification</a>, Google Search Central</li>
+      <li><a href="https://developers.google.com/search/docs/crawling-indexing/large-site-managing-crawl-budget">Managing your crawl budget</a>, Google Search Central</li>
+      <li><a href="https://iipc.github.io/warc-specifications/specifications/warc-format/warc-1.1/">The WARC format 1.1</a>, IIPC (ISO 28500:2017)</li>
+      <li><a href="https://blog.commoncrawl.org/blog/december-2025-crawl-archive-now-available">December 2025 crawl archive now available</a>, Common Crawl, 2025</li>
+      <li><a href="https://googleblog.blogspot.com/2008/07/we-knew-web-was-big.html">We knew the web was big</a>, Alpert and Hajaj, Official Google Blog, 2008</li>
+      <li><a href="https://github.com/internetarchive/heritrix3/wiki/Politeness-parameters">Politeness parameters</a>, Heritrix, the Internet Archive’s crawler</li>
+    </ul>
+  </div>
+  <div data-it="next">${Book.nextSheet('crawler')}</div>`)}`;
+
 
 /* ============================================================ the site plan */
 const NODES = {
-  F: { name: 'Frontier', short: 'Frontier', ic: 'db', det: '3', href: 'crawler-frontier', sub: 'URLs, by host' },
-  H: { name: 'Host cache', short: 'Hosts', ic: 'card', det: '4', href: 'crawler-hosts', sub: 'DNS, robots.txt' },
-  FE: { name: 'Fetchers', short: 'Fetchers', ic: 'server', det: '9', href: 'crawler-flow', sub: '900 requests open' },
-  W: { name: 'The web', short: 'Web', ic: 'globe', det: '', sub: 'example.org' },
-  LK: { name: 'Links', short: 'Links', ic: 'link', det: '5', href: 'crawler-seen', sub: 'seen before?' },
-  C: { name: 'Content', short: 'Content', ic: 'file', det: '6', href: 'crawler-dupes', sub: 'copy of a page?' },
-  ST: { name: 'Page store', short: 'Store', ic: 'disks', det: '7', href: 'crawler-store', sub: 'WARC files' },
-  PE: { name: 'Node 7', short: 'Node 7', ic: 'server', det: '8', href: 'crawler-split', sub: 'owns other hosts' },
+  F: { name: 'Frontier', short: 'Frontier', ic: 'db', href: 'crawler-frontier', sub: 'URLs, by host' },
+  H: { name: 'Host cache', short: 'Hosts', ic: 'card', href: 'crawler-hosts', sub: 'DNS, robots.txt' },
+  FE: { name: 'Fetchers', short: 'Fetchers', ic: 'server', href: 'crawler-flow', sub: '900 requests open' },
+  W: { name: 'The web', short: 'Web', ic: 'globe', sub: 'example.org' },
+  LK: { name: 'Links', short: 'Links', ic: 'link', href: 'crawler-seen', sub: 'seen before?' },
+  C: { name: 'Content', short: 'Content', ic: 'file', href: 'crawler-dupes', sub: 'copy of a page?' },
+  ST: { name: 'Page store', short: 'Store', ic: 'disks', href: 'crawler-store', sub: 'WARC files' },
+  PE: { name: 'Node 7', short: 'Node 7', ic: 'server', href: 'crawler-split', sub: 'another crawler' },
 };
+for (const k in NODES) NODES[k].det = NODES[k].href ? String(LN(NODES[k].href)) : '';
 const LAYOUT = {
   wide: { H: [0.47, 0.15], W: [0.86, 0.15], F: [0.12, 0.5], FE: [0.47, 0.5], C: [0.86, 0.5], PE: [0.12, 0.85], LK: [0.47, 0.85], ST: [0.86, 0.85] },
   tall: { H: [0.25, 0.09], W: [0.75, 0.09], F: [0.25, 0.36], FE: [0.75, 0.36], LK: [0.25, 0.63], C: [0.75, 0.63], PE: [0.25, 0.9], ST: [0.75, 0.9] },
 };
 const EDGES = [['F', 'FE'], ['FE', 'H'], ['FE', 'W'], ['FE', 'C'], ['C', 'ST'], ['FE', 'LK'], ['LK', 'F'], ['LK', 'PE']];
 const same = (e, a, b) => (e[0] === a && e[1] === b) || (e[0] === b && e[1] === a);
-const BR_SUB = { F: 'URLs, by host', H: 'DNS, robots.txt', FE: 'one per host', W: 'the sites', LK: 'seen before?', C: 'copy of a page?', ST: 'WARC files', PE: 'owns other hosts' };
+const BR_SUB = { F: 'URLs, by host', H: 'DNS, robots.txt', FE: 'one per host', W: 'the sites', LK: 'seen before?', C: 'copy of a page?', ST: 'WARC files', PE: 'another crawler' };
 
 function drawPlan(s, W, H, o) {
   const tall = W < 640;
@@ -766,7 +708,7 @@ function drawPlan(s, W, H, o) {
 }
 
 const PLAN_STEPS = [
-  { cap: 'One crawler machine out of twenty. Its frontier holds this machine’s share of the web’s URLs, one queue per host. Press Play to follow one URL, or tap a bubble to open that box’s lesson.' },
+  { cap: 'One crawler machine out of twenty. Its frontier holds this machine’s share of the web’s URLs, one queue per host. Each numbered bubble opens the lesson about its box.' },
   { on: ['F'], cap: 'The top of the frontier’s heap is <code>example.org</code>. Its last page took 0.4 s, so it had to wait 4 s, and the wait is over. The head of its queue, <code>/a/b.html</code>, is leased to a fetcher, not removed.' },
   { e: ['F', 'FE'], msg: 'lease /a/b.html', cap: 'The URL goes to the fetchers, which between them hold about 900 requests open.' },
   { e: ['FE', 'H'], msg: 'example.org?', cap: 'Before a byte is sent, the fetcher asks the host cache for the site’s address and its robots.txt rules.' },
@@ -784,49 +726,40 @@ const PLAN_STEPS = [
 ];
 
 function sitePlan(root) {
-  let cur = PLAN_STEPS[0], animate = false, focus = null, ready = false;
+  let cur = PLAN_STEPS[0], animate = false;
   const host = root.querySelector('#cr-plan'), stepsEl = root.querySelector('#cr-plan-steps');
   const F = fig(host, (s, W, H) => {
-    focus = drawPlan(s, W, H, { edge: cur.e, msg: cur.msg, on: cur.on, pill: cur.pill, animate,
+    drawPlan(s, W, H, { edge: cur.e, msg: cur.msg, on: cur.on, pill: cur.pill, animate,
       sub: W < 640 ? null : { F: cur.e && cur.e[0] === 'FE' && cur.e[1] === 'F' ? 'example.org in 4 s' : 'URLs, by host' } });
     animate = false;
   }, { height: w => w < 640 ? 660 : clamp(w * 0.46, 400, 470),
     label: 'Site plan of a web crawler: frontier, host cache, fetchers, the web, a links stage, a content check, a page store and other crawler machines, with one URL travelling between them.' });
   stepper(stepsEl, PLAN_STEPS, (i, st) => {
     cur = st; animate = true; F.redraw();
-    if (ready && focus) keepInView(host, stepsEl, ...focus);
   });
-  ready = true;
 }
 
 /* ============================================================ the contract */
 function contract(root) {
-  const list = root.querySelector('#cr-ct-list'), card = root.querySelector('#cr-ct-card');
-  let cur = 0;
+  const card = root.querySelector('#cr-ct-card');
+  let cur = -1;   // the promise shown; -1 for the plain plan
   const F = fig(root.querySelector('#cr-ct'), (s, W, H) => {
-    drawPlan(s, W, H, { ...PROM[cur].o, sub: W >= 640 ? BR_SUB : null, animate: false });
+    drawPlan(s, W, H, { ...(cur >= 0 ? PROM[cur].o : {}), sub: W >= 640 ? BR_SUB : null, animate: false });
   }, { height: w => w < 640 ? 600 : clamp(w * 0.5, 360, 440),
     label: 'The site plan with the boxes and paths that keep the chosen promise highlighted. Each bubble opens that box’s lesson.' });
+  // the card: what keeps the promise, where it stops, what catches a breach and where it is tested
   const show = () => {
     const p = PROM[cur];
-    card.innerHTML = `<h3><span class="cn">G${cur + 1}</span>${p.name}</h3><p class="ct-line">${p.line}</p>
+    card.innerHTML = !p ? '' : `<h3><span class="cn">G${cur + 1}</span>${p.name}</h3><p class="ct-line">${p.line}</p>
       <dl class="ct">
-        <dt>Kept by</dt><dd><ul class="kept">${p.kept.map(([t, h]) => `<li><a href="#${h}"><span class="pn" aria-label="Lesson ${PLATE_N[h]}">${PLATE_N[h]}</span>${t}</a></li>`).join('')}</ul></dd>
-        <dt>Holds while</dt><dd>${p.holds}</dd>
+        <dt>Kept by</dt><dd><ul class="kept">${p.kept.map(([t, h]) => `<li><a href="#${h}"><span class="pn" aria-label="Lesson ${LN(h)}">${LN(h)}</span>${t}</a></li>`).join('')}</ul></dd>
         <dt>Not promised</dt><dd>${p.not}</dd>
         <dt>Caught by</dt><dd>${p.caught}</dd>
         <dt>Tested in</dt><dd class="chips">${testsOf(cur + 1).map(t => `<a class="chip" href="#crawler-${t}">${testLabel(t)}</a>`).join('')}</dd>
       </dl>`;
-    for (const x of list.querySelectorAll('[data-g]')) x.setAttribute('aria-pressed', String(+x.dataset.g === cur));
     F.redraw();
   };
-  list.innerHTML = PROM.map((p, i) => `<button type="button" class="fail" data-g="${i}" aria-pressed="false"><span class="n">G${i + 1}</span><span>${p.name}</span></button>`).join('');
-  list.addEventListener('click', e => {
-    const b = e.target.closest('[data-g]');
-    if (!b) return;
-    cur = +b.dataset.g; show(); toFig(root, '#cr-ct');
-  });
-  SEL.contract = n => { if (PROM[n - 1]) { cur = n - 1; show(); } };
+  SEL.contract = n => { cur = PROM[n - 1] ? n - 1 : -1; show(); };
   show();
 }
 
@@ -846,7 +779,7 @@ function numbers(root) {
     cc: { pages: 2.16e9 / 14, kb: 185, t: 0.5, k: 10, links: 62, fresh: 6.5 },
     big: { pages: 1789 * 86400 * 10, kb: 185, t: 0.5, k: 10, links: 62, fresh: 6.5 },
   };
-  let val = { ...PRE.irl };
+  let val = { ...PRE.irl }, lit = -1;
   inp.innerHTML = `<div class="row seg" role="group" aria-label="Presets">
       <button type="button" class="btn sm" data-p="irl">IRLbot, 2007</button>
       <button type="button" class="btn sm" data-p="cc">Common Crawl, 2025</button>
@@ -875,22 +808,23 @@ function numbers(root) {
       ['Seen set after 30 days', bytes(bloom) + ' in RAM', `${short(urls)} URLs; ${bytes(exact)} of exact fingerprints on disk`, false],
       ['Stored a day', bytes(day), 'before compression', false],
     ];
-    out.innerHTML = tiles.map(([k, v, n, hi]) => `<div><div class="k">${k}</div><div class="v${hi ? ' red' : ''}">${v}</div><div class="n">${n}</div></div>`).join('');
+    out.innerHTML = tiles.map(([k, v, n, hi], i) => `<div${i === lit ? ' class="on"' : ''}><div class="k">${k}</div><div class="v${hi ? ' red' : ''}">${v}</div><div class="n">${n}</div></div>`).join('');
   };
   inp.addEventListener('input', e => {
     const k = e.target.id.replace('cr-n-', '');
     const d = SL.find(x => x[0] === k);
     if (!d) return;
     val[k] = d[5](+e.target.value);
-    press('');
+    press(''); lit = -1;
     calc();
   });
   inp.addEventListener('click', e => {
     const b = e.target.closest('[data-p]');
     if (!b) return;
-    val = { ...PRE[b.dataset.p] };
+    val = { ...PRE[b.dataset.p] }; lit = -1;
     press(b.dataset.p); setInputs(); calc();
   });
+  SEL.num = (p, tile) => { val = { ...PRE[p] }; lit = tile; press(p); setInputs(); calc(); };
   press('irl'); setInputs(); calc();
 }
 
@@ -955,7 +889,7 @@ function frRun(mode, k) {
 }
 
 function frontier(root) {
-  let mode = 'heap', k = 10, R = frRun(mode, k);
+  let mode = 'heap', k = 10, R = frRun(mode, k), lit = -1;
   const kIn = root.querySelector('#cr-fr-k'), kV = root.querySelector('#cr-fr-k-v'), out = root.querySelector('#cr-fr-out');
   const modeEl = root.querySelector('#cr-fr-mode');
   const top = 26, rh = 44;
@@ -998,11 +932,12 @@ function frontier(root) {
       ['Shortest gap at one host', gap, R.gap !== null && R.gap < 0 ? 'requests overlap' : 'between two requests', R.gap !== null && R.gap < 0],
       ['Fetchers busy', fmt(R.busy * 100) + '%', mode === 'fifo' ? 'until the 40 URLs ran out' : mode === 'wait' ? 'the rest is waiting' : R.busy < 0.3 ? 'too few hosts ready' : 'of their time', mode !== 'fifo' && R.busy < 0.3],
     ];
-    out.innerHTML = tiles.map(([kk, v, n, bad]) => `<div><div class="k">${kk}</div><div class="v${bad ? ' red' : ''}">${v}</div><div class="n">${n}</div></div>`).join('');
+    out.innerHTML = tiles.map(([kk, v, n, bad], i) => `<div${i === lit ? ' class="on"' : ''}><div class="k">${kk}</div><div class="v${bad ? ' red' : ''}">${v}</div><div class="n">${n}</div></div>`).join('');
     F.redraw();
   };
-  modeEl.addEventListener('click', e => { const b = e.target.closest('[data-m]'); if (b) { mode = b.dataset.m; show(); } });
-  kIn.addEventListener('input', () => { k = +kIn.value; show(); });
+  modeEl.addEventListener('click', e => { const b = e.target.closest('[data-m]'); if (b) { mode = b.dataset.m; lit = -1; show(); } });
+  kIn.addEventListener('input', () => { k = +kIn.value; lit = -1; show(); });
+  SEL.fr = (m, kk, tile = -1) => { mode = m; k = kk; kIn.value = k; lit = tile; show(); };
   kIn.value = k;
   show();
 }
@@ -1045,11 +980,9 @@ const FQ = [
 function fqLayout(W, st) {
   const lab = W < 480 ? 96 : 120, cw = t => tw(t, 13, true) + 14, gap = 6, ch = 26;
   let o = '', y = 0;
-  const spots = [];   // the strips that hold a marked item, so a phone can keep them in view
   const mark = k => st.hi.includes(k) ? ' on' : st.chg.includes(k) ? ' chg' : '';
   const heading = t => { o += S.text(0, y + 15, t, { class: 't-s t-dim' }); y += 24; };
   const row = (label, sub, chips, key, none = 'empty') => {
-    if (key && mark(key)) spots.push([y, y + ch]);
     o += S.text(0, y + 17, label, { class: 't-s t-b' + (mark(key) ? ' t-hi' : '') });
     if (sub) o += S.text(0, y + 33, sub, { class: 't-s t-dim' });
     let x = lab, yy = y;
@@ -1057,7 +990,6 @@ function fqLayout(W, st) {
     for (const [t, k] of chips) {
       const w = cw(t);
       if (x + w > W - 1 && x > lab) { x = lab; yy += ch + gap; }
-      if (mark(k)) spots.push([yy, yy + ch]);
       o += S.rect(x, yy, w, ch, { rx: 4, class: 'bx' + (mark(k) || ' f') });
       o += S.text(x + 7, yy + 17.5, t, { class: 't-m' + (st.hi.includes(k) ? ' t-hi' : '') });
       x += w + gap;
@@ -1074,26 +1006,21 @@ function fqLayout(W, st) {
   row('Earliest first', '', st.heap.map(([d, q], i) => [`${d} s · ${st.back[q][0]}`, `h${i}`]), '');
   heading('Fetcher');
   row(st.fe ? 'Leased' : 'Free', '', st.fe ? [[st.fe, 'fe']] : [], '', 'waiting for the heap');
-  return { o, H: y + 2, spots };
+  return { o, H: y + 2 };
 }
 
 function frQueues(root) {
-  let cur = FQ[0], ready = false;
+  let cur = FQ[0];
   const host = root.querySelector('#cr-fq'), stepsEl = root.querySelector('#cr-fq-steps');
   const F = fig(host, (s, W) => { s.innerHTML = fqLayout(W, cur).o; },
     { height: w => Math.max(...FQ.map(st => fqLayout(w, st).H)),
       label: 'The frontier’s front queues, back queues, heap and fetcher, as one fetch completes and an empty back queue refills.' });
-  stepper(stepsEl, FQ, (i, st) => {
-    cur = st; F.redraw();
-    const sp = fqLayout(F.size()[0], st).spots;
-    if (ready && sp.length) keepInView(host, stepsEl, Math.min(...sp.map(x => x[0])) - 30, Math.max(...sp.map(x => x[1])) + 10);
-  });
-  ready = true;
+  stepper(stepsEl, FQ, (i, st) => { cur = st; F.redraw(); });
 }
 
 /* ============================================================ the host cache */
 function seqFig(root, { at, lanes, data, first, label }) {
-  let scen = first, idx = 0, anim = false, ready = false;
+  let scen = first, idx = 0, anim = false;
   const host = root.querySelector('#' + at), stepsEl = root.querySelector(`#${at}-steps`);
   const F = fig(host, (s, W, H) => {
     const list = data[scen], n = lanes.length;
@@ -1136,13 +1063,11 @@ function seqFig(root, { at, lanes, data, first, label }) {
     anim = false;
   }, { height: () => 94 + data[scen].length * 40, label });
   const steps = () => data[scen].map(x => ({ cap: x[3] }));
-  // the row of the current message, label included, stays above the stepper on a phone
   const st = stepper(stepsEl, steps(), i => {
     idx = i; anim = true; F.redraw();
-    if (ready) keepInView(host, stepsEl, 94 + i * 40 - 32, 94 + i * 40 + 16);
   });
-  ready = true;
-  root.querySelector(`#${at}-scen`).addEventListener('click', e => {
+  const scenEl = root.querySelector(`#${at}-scen`);
+  if (scenEl) scenEl.addEventListener('click', e => {
     const b = e.target.closest('[data-s]');
     if (!b) return;
     scen = b.dataset.s;
@@ -1180,8 +1105,11 @@ const HC_SEQ = {
   ],
 };
 function hostSeq(root) {
-  seqFig(root, { at: 'cr-sq', lanes: HC_LANES, data: HC_SEQ, first: 'known',
+  seqFig(root, { at: 'cr-sq', lanes: HC_LANES, data: { known: HC_SEQ.known, new: HC_SEQ.new }, first: 'known',
     label: 'A sequence diagram: the fetcher, the host cache, the DNS resolver and the site, and the messages between them for one fetch.' });
+  // the robots.txt lesson's failure needs no resolver
+  seqFig(root, { at: 'cr-sf', lanes: HC_LANES.filter(([k]) => k !== 'DNS'), data: { fail: HC_SEQ.fail }, first: 'fail',
+    label: 'A sequence diagram: the fetcher, the host cache and the site, as a robots.txt request fails and is retried later.' });
 }
 
 // robots.txt for shop.example, matched the way RFC 9309 says
@@ -1199,13 +1127,24 @@ function robots(root) {
   const inp = root.querySelector('#cr-rb-path'), res = root.querySelector('#cr-rb-res');
   const outEl = root.querySelector('#cr-rb-out'), exEl = root.querySelector('#cr-rb-ex');
   const path = () => { const v = inp.value.trim() || '/'; return v.startsWith('/') ? v : '/' + v; };
+  const ANS = { 200: '200, with rules', 404: '404, not found', 503: '503, server error', timeout: 'no answer, timed out', redir: 'six redirects' };
+  const T0 = 56;   // the rules start under two lines: the answer, and the path
   const F = fig(root.querySelector('#cr-rb'), (s, W) => {
     const p = path(), J = rbJudge(p), live = outcome === '200';
     let o = '';
-    o += S.rect(0, 0, W, 36 + RB_RULES.length * 34 + 8, { rx: 6, class: 'bx' });
-    o += S.text(12, 24, 'User-agent: *', { class: 't-m' + (live ? '' : ' t-dim') });
-    RB_RULES.forEach(([k, pat], i) => {
-      const y = 36 + i * 34, hit = J.hits.find(h => h.i === i), win = live && J.win && J.win.i === i;
+    // a long path typed in is cut short, so it never runs off the drawing
+    let shown = p;
+    while (shown.length > 4 && tw(shown, 13, true) > W - 92) shown = shown.slice(0, -2);
+    if (shown !== p) shown = shown.slice(0, -1) + '…';
+    o += S.text(0, 16, 'robots.txt', { class: 't-s t-dim' }) + S.text(86, 16, ANS[outcome], { class: 't-m' + (live ? '' : ' t-hi t-b') });
+    o += S.text(0, 40, 'Path', { class: 't-s t-dim' }) + S.text(86, 40, shown, { class: 't-m t-b' });
+    // a 4xx, or too many redirects, means there is no file to read: draw the frame empty
+    const none = outcome === '404' || outcome === 'redir';
+    o += S.rect(0, T0, W, 36 + RB_RULES.length * 34 + 8, { rx: 6, class: none ? 'bx off' : 'bx' });
+    if (none) o += S.text(W / 2, T0 + 26 + RB_RULES.length * 17, outcome === '404' ? 'no robots.txt, so no rules' : 'treated as missing, so no rules', { class: 't-s t-dim', 'text-anchor': 'middle' });
+    else o += S.text(12, T0 + 24, 'User-agent: *', { class: 't-m' + (live ? '' : ' t-dim') });
+    if (!none) RB_RULES.forEach(([k, pat], i) => {
+      const y = T0 + 36 + i * 34, hit = J.hits.find(h => h.i === i), win = live && J.win && J.win.i === i;
       o += S.rect(6, y, W - 12, 30, { rx: 4, class: 'bx' + (win ? ' on' : live && hit ? ' f' : ' thin') });
       o += S.text(14, y + 20, `${k}: ${pat}`, { class: 't-m' + (win ? ' t-hi t-b' : live ? '' : ' t-dim') });
       const note = !live ? '' : win ? `decides, ${hit.n}` : hit ? `matches, ${hit.n}` : 'no match';
@@ -1214,11 +1153,11 @@ function robots(root) {
     // the verdict, in a row of its own under the file
     const t = live ? (J.allowed ? 'allowed' : 'disallowed')
       : { 404: 'no rules: fetch anything', 503: 'rules unknown: fetch nothing', timeout: 'rules unknown: fetch nothing', redir: 'unavailable: fetch anything' }[outcome];
-    const pw = tw(t, 13, true, 500) + 22, py = 36 + RB_RULES.length * 34 + 18;
+    const pw = tw(t, 13, true, 500) + 22, py = T0 + 36 + RB_RULES.length * 34 + 18;
     o += S.rect(W / 2 - pw / 2, py, pw, 26, { rx: 13, class: 'pill' }) + S.text(W / 2, py + 17.5, t, { class: 'pill-t', 'text-anchor': 'middle' });
     s.innerHTML = o;
-  }, { height: () => 36 + RB_RULES.length * 34 + 46,
-    label: 'shop.example’s robots.txt, one rule a row, with the rules that match the chosen path marked and the deciding rule highlighted.' });
+  }, { height: () => T0 + 36 + RB_RULES.length * 34 + 46,
+    label: 'What shop.example’s robots.txt request returned, the path being judged, and the file one rule a row, with the rules that match the path marked and the deciding rule highlighted.' });
   const show = () => {
     const p = path(), J = rbJudge(p);
     let t;
@@ -1239,6 +1178,7 @@ function robots(root) {
   exEl.addEventListener('click', e => { const b = e.target.closest('[data-p]'); if (b) { inp.value = b.dataset.p; show(); } });
   outEl.addEventListener('click', e => { const b = e.target.closest('[data-o]'); if (b) { outcome = b.dataset.o; show(); } });
   inp.addEventListener('input', show);
+  SEL.rb = (o, p) => { outcome = o; inp.value = p; show(); };
   show();
 }
 
@@ -1297,11 +1237,13 @@ function nmSteps(raw) {
   return { steps, key: u };
 }
 function normalizer(root) {
-  const inp = root.querySelector('#cr-nm-in'), list = root.querySelector('#cr-nm-steps');
+  const inp = root.querySelector('#cr-nm-in'), list = root.querySelector('#cr-nm-list'), raw = root.querySelector('#cr-nm-raw');
   const key = root.querySelector('#cr-nm-key'), ex = root.querySelector('#cr-nm-ex');
+  let lit = -1;
   const show = () => {
     const { steps, key: k } = nmSteps(inp.value);
-    list.innerHTML = steps.map(([t, v, same], i) => `<li${same ? ' class="dim"' : ''}><b>${t}.</b> ` +
+    raw.innerHTML = `Found on <code>${esc(NM_BASE)}</code>, the link <code>${esc(inp.value.trim())}</code>`;
+    list.innerHTML = steps.map(([t, v, same], i) => `<li${same || i === lit ? ` class="${same ? 'dim' : ''}${i === lit ? ' next' : ''}"` : ''}><b>${t}.</b> ` +
       (same ? (i ? 'No change.' : 'Already a full address.') : `<code>${esc(v)}</code>`) + '</li>').join('');
     const fp = hex(k).slice(0, 16);
     key.innerHTML = `<b>Key:</b> <code>${esc(k)}</code><br><b>Fingerprint:</b> <code>${fp.match(/.{4}/g).join(' ')}</code>, 8 bytes, the first 64 bits of its SHA-256.` +
@@ -1309,8 +1251,9 @@ function normalizer(root) {
     for (const b of ex.querySelectorAll('[data-u]')) b.setAttribute('aria-pressed', String(b.dataset.u === inp.value));
   };
   ex.innerHTML = NM_EX.map(u => `<button type="button" class="btn sm" data-u="${esc(u)}" aria-pressed="false">${esc(u)}</button>`).join('');
-  ex.addEventListener('click', e => { const b = e.target.closest('[data-u]'); if (b) { inp.value = b.dataset.u; show(); } });
-  inp.addEventListener('input', show);
+  ex.addEventListener('click', e => { const b = e.target.closest('[data-u]'); if (b) { inp.value = b.dataset.u; lit = -1; show(); } });
+  inp.addEventListener('input', () => { lit = -1; show(); });
+  SEL.nm = (u, l = -1) => { inp.value = u; lit = l; show(); };
   inp.value = NM_EX[0];
   show();
 }
@@ -1325,8 +1268,10 @@ function bloom(root) {
   let n = 0, bits = new Set(), cur = null, iNew = 0, iOld = 0;
   const capEl = root.querySelector('#cr-bf-cap'), act = root.querySelector('#cr-bf-act');
   const add = () => { const u = BF_URLS[n++], ps = bfPos(u), fresh = ps.filter(p => !bits.has(p)); for (const p of ps) bits.add(p); return { u, ps, fresh }; };
-  for (let i = 0; i < 4; i++) add();
+  const fill = m => { n = 0; bits = new Set(); for (let i = 0; i < m; i++) add(); };
+  fill(4);
   const test = u => { const ps = bfPos(u), zero = ps.filter(p => !bits.has(p)); return { u, ps, zero }; };
+  const findFp = () => { for (let i = 1; i <= 500; i++) { const t = test(`example.org/p/${i}`); if (!t.zero.length) return t; } return null; };
   const F = fig(root.querySelector('#cr-bf'), (s, W) => {
     const cols = W < 520 ? 12 : 16, g = 4, c = Math.min(38, (W - (cols - 1) * g - 2) / cols), top = 30;
     let o = '';
@@ -1341,37 +1286,45 @@ function bloom(root) {
   }, { height: w => { const cols = w < 520 ? 12 : 16, c = Math.min(38, (w - (cols - 1) * 4 - 2) / cols); return 30 + (BF_M / cols) * (c + 4) + 2; },
     label: 'A Bloom filter of 48 bits. Filled cells are bits set to 1; the bits of the URL being added or tested are outlined.' });
   const show = html => { capEl.innerHTML = html; F.redraw(); };
+  const said = {
+    add: r => { const old = r.ps.length - r.fresh.length;
+      return `Added <code>${r.u}</code>, which sets ${bfList(r.ps)}` +
+        (old === 0 ? '.' : old === r.ps.length ? ': all of them were 1 already.' : `; ${old} of them ${old > 1 ? 'were' : 'was'} 1 already.`) +
+        ` Now ${bits.size} of 48 bits are 1.`; },
+    test: r => r.zero.length ? `<b>Definitely new.</b> <code>${r.u}</code> was never added: ${bfList(r.zero)} ${r.zero.length > 1 ? 'are' : 'is'} 0, and an added URL would have set ${r.zero.length > 1 ? 'them' : 'it'}.`
+      : BF_URLS.slice(0, n).includes(r.u) ? `<b>Maybe seen.</b> <code>${r.u}</code> was added, so all its bits are 1. The filter cannot tell that from a coincidence, so the exact set on disk gets the last word.`
+      : `<b>Maybe seen</b>, and wrongly: <code>${r.u}</code> was never added, but other URLs have set all its bits. That is a false positive.`,
+    fp: r => r ? `<b>False positive.</b> <code>${r.u}</code> was never added, yet ${bfList(r.ps)} were all set by other URLs. Trusted alone, the filter would call it seen, and the page would never be fetched.`
+      : `No false positive among 500 made-up URLs yet: with only ${bits.size} of 48 bits set, they are rare. Add more URLs and try again.`,
+  };
   act.addEventListener('click', e => {
     const b = e.target.closest('[data-b]');
     if (!b) return;
     const a = b.dataset.b;
     if (a === 'add') {
       if (n >= BF_URLS.length) { cur = null; return show('All eight URLs are in. Test some, or look for a false positive.'); }
-      const r = add(), old = r.ps.length - r.fresh.length; cur = r;
-      show(`Added <code>${r.u}</code>, which sets ${bfList(r.ps)}` +
-        (old === 0 ? '.' : old === r.ps.length ? ': all of them were 1 already.' : `; ${old} of them ${old > 1 ? 'were' : 'was'} 1 already.`) +
-        ` Now ${bits.size} of 48 bits are 1.`);
-    } else if (a === 'new') {
-      const pool = BF_NEW, r = test(pool[iNew++ % pool.length]); cur = r;
-      show(r.zero.length ? `<b>Definitely new.</b> <code>${r.u}</code> was never added: ${bfList(r.zero)} ${r.zero.length > 1 ? 'are' : 'is'} 0, and an added URL would have set ${r.zero.length > 1 ? 'them' : 'it'}.`
-        : `<b>Maybe seen</b>, and wrongly: <code>${r.u}</code> was never added, but other URLs have set all its bits. That is a false positive.`);
-    } else if (a === 'old') {
+      cur = add(); show(said.add(cur));
+    } else if (a === 'new') { cur = test(BF_NEW[iNew++ % BF_NEW.length]); show(said.test(cur)); }
+    else if (a === 'old') {
       if (!n) { cur = null; return show('The filter is empty. Add a URL first.'); }
-      const r = test(BF_URLS[iOld++ % n]); cur = r;
-      show(`<b>Maybe seen.</b> <code>${r.u}</code> was added, so all its bits are 1. The filter cannot tell that from a coincidence, so the exact set on disk gets the last word.`);
-    } else if (a === 'fp') {
-      let r = null;
-      for (let i = 1; i <= 500 && !r; i++) { const t = test(`example.org/p/${i}`); if (!t.zero.length) r = t; }
-      cur = r;
-      show(r ? `<b>False positive.</b> <code>${r.u}</code> was never added, yet ${bfList(r.ps)} were all set by other URLs. Trusted alone, the filter would call it seen, and the page would never be fetched.`
-        : `No false positive among 500 made-up URLs yet: with only ${bits.size} of 48 bits set, they are rare. Add more URLs and try again.`);
-    } else { n = 0; bits = new Set(); cur = null; iOld = 0; show('Empty: 48 bits, all 0.'); }
+      cur = test(BF_URLS[iOld++ % n]); show(said.test(cur));
+    } else if (a === 'fp') { cur = findFp(); show(said.fp(cur)); }
+    else { n = 0; bits = new Set(); cur = null; iOld = 0; show('Empty: 48 bits, all 0.'); }
   });
+  SEL.bf = (m, kind, u) => {
+    iNew = 0; iOld = 0; cur = null;
+    if (kind === 'add' && m) { fill(m - 1); cur = add(); return show(said.add(cur)); }
+    fill(m);
+    if (kind === 'test') { cur = test(u); return show(said.test(cur)); }
+    if (kind === 'fp') { cur = findFp(); return show(said.fp(cur)); }
+    show(m ? `${m} URL${m > 1 ? 's are' : ' is'} in. Add more, or test a URL.` : 'Empty: 48 bits, all 0.');
+  };
   show('Four URLs are in. Each set 3 bits, chosen by 3 hashes of the URL. Add more, or test a URL.');
   // the arithmetic, at web scale
   const sl = root.querySelector('#cr-bf-sl'), out = root.querySelector('#cr-bf-out');
   sl.innerHTML = `<label class="sl"><span class="sl-top"><span>Bits per URL</span><span class="v" id="cr-bf-b-v"></span></span><input type="range" id="cr-bf-b" min="2" max="32" step="0.2" value="19.2"></label>
     <label class="sl"><span class="sl-top"><span>Hash functions, k</span><span class="v" id="cr-bf-k-v"></span></span><input type="range" id="cr-bf-k" min="1" max="16" step="1" value="13"></label>`;
+  let lit = -1;
   const calc = () => {
     const b = +sl.querySelector('#cr-bf-b').value, k = +sl.querySelector('#cr-bf-k').value;
     sl.querySelector('#cr-bf-b-v').textContent = fmt(b, 1);
@@ -1382,9 +1335,10 @@ function bloom(root) {
       ['Filter for 30 billion URLs', bytes(30e9 * b / 8), 'in memory', false],
       ['New URLs dropped per billion, if “maybe” meant “seen”', short(p * 1e9), 'pages never fetched', true],
       ['Exact fingerprints for the same URLs', bytes(30e9 * 8), 'on disk, checked in batches', false],
-    ].map(([kk, v, nn, bad]) => `<div><div class="k">${kk}</div><div class="v${bad ? ' red' : ''}">${v}</div><div class="n">${nn}</div></div>`).join('');
+    ].map(([kk, v, nn, bad], i) => `<div${i === lit ? ' class="on"' : ''}><div class="k">${kk}</div><div class="v${bad ? ' red' : ''}">${v}</div><div class="n">${nn}</div></div>`).join('');
   };
-  sl.addEventListener('input', calc);
+  sl.addEventListener('input', () => { lit = -1; calc(); });
+  SEL.bfm = (b, k, tile = -1) => { sl.querySelector('#cr-bf-b').value = b; sl.querySelector('#cr-bf-k').value = k; lit = tile; calc(); };
   calc();
 }
 
@@ -1466,6 +1420,7 @@ function simhashFig(root) {
     F.redraw();
   };
   edEl.addEventListener('click', e => { const b = e.target.closest('[data-e]'); if (b) { ed = b.dataset.e; show(); } });
+  SEL.sh = e => { ed = e; show(); };
   show();
 }
 
@@ -1549,7 +1504,7 @@ Content-Length: 48911
 ];
 function warc(root) {
   let cur = 6;
-  const pick = root.querySelector('#cr-wc-pick'), rec = root.querySelector('#cr-wc-rec');
+  const pick = root.querySelector('#cr-wc-pick'), recs0 = root.querySelectorAll('.wc-rec'), which = root.querySelector('#cr-wc-which');
   const recs = WC.map((r, i) => [r, i]).filter(([r]) => !r.gap);
   const lay = W => { const two = W < 560, rh = two ? 46 : 34; let y = 0; return WC.map(r => { const at = y; y += r.gap ? 26 : rh + 4; return { y: at, h: r.gap ? 22 : rh, two }; }); };
   const F = fig(root.querySelector('#cr-wc'), (s, W) => {
@@ -1580,13 +1535,16 @@ function warc(root) {
   }, { height: w => { const L = lay(w), e = L[L.length - 1]; return e.y + e.h + 2; },
     label: 'Records of one WARC file in the order written, with their offsets and lengths; the revisit record points back to the response it repeats.' });
   const show = () => {
-    rec.textContent = WC[cur].hdr;
+    const r = WC[cur];
+    for (const el of recs0) el.textContent = r.hdr;
+    which.textContent = `The ${r.type} record${r.uri ? ' for ' + r.uri : ''}, ${fmt(r.len)} bytes`;
     for (const b of pick.querySelectorAll('[data-r]')) b.setAttribute('aria-pressed', String(+b.dataset.r === cur));
     F.redraw();
   };
   pick.innerHTML = recs.map(([r, i], j) => `<button type="button" class="btn sm" data-r="${i}" aria-pressed="false">${j + 1}. ${r.type}</button>`).join('');
   pick.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) { cur = +b.dataset.r; show(); } });
   root.querySelector('#cr-wc').addEventListener('click', e => { const g = e.target.closest('[data-r]'); if (g) { cur = +g.dataset.r; show(); } });
+  SEL.wc = i => { cur = i; show(); };
   show();
 }
 
@@ -1602,29 +1560,38 @@ function rgOwners(mode, ms, v) {
 }
 function ring(root) {
   // prev: each host's owner before the last change, and how many machines there were
-  let mode = 'ring', ms = ['A', 'B', 'C', 'D'], v = 16, prev = null, prevN = 0, added = '';
+  let mode = 'ring', ms = ['A', 'B', 'C', 'D'], v = 32, prev = null, prevN = 0, added = '', lit = -1;
   let own = rgOwners(mode, ms, v);
   const out = root.querySelector('#cr-rg-out'), vIn = root.querySelector('#cr-rg-v'), vV = root.querySelector('#cr-rg-v-v');
   const modeEl = root.querySelector('#cr-rg-mode'), actEl = root.querySelector('#cr-rg-act');
+  // the room left around the ring: a point's letter sits 22 px out from it, and must stay inside the figure
+  const RM = 32;
   const geo = W => {
     const wide = W >= 560, ringOn = mode === 'ring';
-    const D = ringOn ? (wide ? Math.min(250, W * 0.4) : Math.min(W - 60, 250)) : 0;
-    const gx = ringOn && wide ? D + 50 : 0, gw = W - gx, cols = gw >= 420 ? 8 : 12;
+    const D = ringOn ? (wide ? Math.min(250, W * 0.36) : Math.min(W - 2 * RM, 250)) : 0;
+    // a short screen (a phone on its side) takes twelve smaller cells a row, so the hosts that moved and the
+    // count of them fit on it together
+    const gx = ringOn && wide ? D + 2 * RM + 10 : 0, gw = W - gx, cols = gw >= 420 && innerHeight >= 560 ? 8 : 12;
     const c = Math.min(40, (gw - (cols - 1) * 4) / cols), rows = Math.ceil(RG_HOSTS.length / cols);
-    const gy = ringOn && !wide ? D + 50 : (mode === 'mod' ? 26 : 0);
-    return { wide, D, gx, gy, cols, c, rows, H: Math.max(ringOn && wide ? D + 40 : 0, gy + rows * (c + 4)) };
+    const gy = ringOn && !wide ? D + 2 * RM + 10 : (mode === 'mod' ? 26 : 0);
+    return { wide, D, gx, gy, cols, c, rows, H: Math.max(ringOn && wide ? D + 2 * RM : 0, gy + rows * (c + 4)) };
   };
   const F = fig(root.querySelector('#cr-rg'), (s, W) => {
     const g = geo(W), moved = prev ? own.map((m, i) => m !== prev[i]) : own.map(() => false);
     let o = '';
     if (mode === 'ring') {
-      const cx = g.wide ? g.D / 2 + 20 : W / 2, cy = g.D / 2 + 20, r = g.D / 2;
+      const cx = g.wide ? g.D / 2 + RM : W / 2, cy = g.D / 2 + RM, r = g.D / 2;
       o += S.circle(cx, cy, r, { class: 'ln strong' });
       const at = (p, rr) => [cx + rr * Math.sin(2 * Math.PI * p), cy - rr * Math.cos(2 * Math.PI * p)];
+      const named = [];   // where a point's letter is drawn: a letter that would touch one is left out
       for (const m of ms) for (let i = 0; i < v; i++) {
         const p = rgPos(`${m}#${i}`), [x0, y0] = at(p, r + 2), [x1, y1] = at(p, r + 12), hot = m === added;
         o += S.line(x0, y0, x1, y1, { class: 'ln ' + (hot ? 'on' : 'strong') });
-        if (hot || v <= 2) { const [tx, ty] = at(p, r + 22); o += S.text(tx, ty + 4, m, { class: 't-s t-b' + (hot ? ' t-hi' : ''), 'text-anchor': 'middle' }); }
+        const [tx, ty] = at(p, r + 22);
+        if ((hot || v <= 2) && !named.some(([a, b]) => Math.abs(a - tx) < 16 && Math.abs(b - ty) < 18)) {
+          named.push([tx, ty]);
+          o += S.text(tx, ty + 4, m, { class: 't-s t-b' + (hot ? ' t-hi' : ''), 'text-anchor': 'middle' });
+        }
       }
       RG_HOSTS.forEach((h, i) => { const [x, y] = at(rgPos('host:' + h), r); o += S.circle(x, y, moved[i] ? 4.5 : 3, { class: moved[i] ? 'tok' : 'bx f' }); });
       o += S.text(cx, cy - 4, `${ms.length} machines`, { class: 't-s t-b', 'text-anchor': 'middle' });
@@ -1652,27 +1619,30 @@ function ring(root) {
       ['Hosts moved by the last change', prev ? `${moved} of ${RG_HOSTS.length}` : '–',
         prev ? `a fair share is ${fmt(least, 1)}` : 'add or remove a machine', !!prev && moved > 1.6 * least],
       ['Busiest machine', `${Math.max(...load)} hosts`, `an even share is ${fmt(even, 1)}`, Math.max(...load) > 1.5 * even],
-    ].map(([kk, vv, nn, bad]) => `<div><div class="k">${kk}</div><div class="v${bad ? ' red' : ''}">${vv}</div><div class="n">${nn}</div></div>`).join('');
+    ].map(([kk, vv, nn, bad], i) => `<div${i === lit ? ' class="on"' : ''}><div class="k">${kk}</div><div class="v${bad ? ' red' : ''}">${vv}</div><div class="n">${nn}</div></div>`).join('');
     F.redraw();
   };
-  actEl.addEventListener('click', e => {
-    const b = e.target.closest('[data-a]');
-    if (!b) return;
-    const a = b.dataset.a, before = own.slice(), n0 = ms.length;
+  const act = a => {
+    const before = own.slice(), n0 = ms.length;
     if (a === 'add' && ms.length < RG_ALL.length) { added = [...RG_ALL].find(m => !ms.includes(m)); ms = [...ms, added].sort(); prev = before; prevN = n0; }
     else if (a === 'del' && ms.length > 2) { ms = ms.slice(0, -1); added = ''; prev = before; prevN = n0; }
     else if (a === 'reset') { ms = ['A', 'B', 'C', 'D']; added = ''; prev = null; }
-    show();
-  });
-  modeEl.addEventListener('click', e => { const b = e.target.closest('[data-m]'); if (b) { mode = b.dataset.m; prev = null; added = ''; show(); } });
-  vIn.addEventListener('input', () => { v = +vIn.value; prev = null; added = ''; show(); });
+  };
+  actEl.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b) { act(b.dataset.a); lit = -1; show(); } });
+  modeEl.addEventListener('click', e => { const b = e.target.closest('[data-m]'); if (b) { mode = b.dataset.m; prev = null; added = ''; lit = -1; show(); } });
+  vIn.addEventListener('input', () => { v = +vIn.value; prev = null; added = ''; lit = -1; show(); });
+  SEL.rg = (m, vv, op, tile = -1) => {
+    mode = m; v = vv; vIn.value = v; act('reset');
+    own = rgOwners(mode, ms, v);
+    if (op) act(op);
+    lit = tile; show();
+  };
   vIn.value = v;
   show();
 }
 
 function whyHost(root) {
   let mode = 'host';
-  const modeEl = root.querySelector('#cr-why-mode');
   const F = fig(root.querySelector('#cr-why'), (s, W) => {
     const lx = Math.min(70, W * 0.18), rx = W - Math.min(110, W * 0.3), ys = [40, 120, 200], ts = [70, 170];
     const sites = ['example.org', 'news.example'];
@@ -1693,13 +1663,7 @@ function whyHost(root) {
     o += S.text(W / 2, 272, mode === 'url' ? 'Each site’s gap needs all three to agree' : 'Each site’s gap is one machine’s timer', { class: 't-s' + (mode === 'url' ? ' t-hi t-b' : ''), 'text-anchor': 'middle' });
     s.innerHTML = o;
   }, { height: () => 282, label: 'Three crawler machines and two sites, with a line for each machine that may send requests to a site.' });
-  modeEl.addEventListener('click', e => {
-    const b = e.target.closest('[data-m]');
-    if (!b) return;
-    mode = b.dataset.m;
-    for (const x of modeEl.querySelectorAll('[data-m]')) x.setAttribute('aria-pressed', String(x === b));
-    F.redraw();
-  });
+  SEL.why = m => { mode = m; F.redraw(); };
 }
 
 /* ============================================================ backpressure */
@@ -1733,7 +1697,7 @@ function flRun(mode, pct) {
 }
 const hm = t => `${Math.floor(t / 3600)}:${String(Math.floor(t % 3600 / 60)).padStart(2, '0')}`;
 function flow(root) {
-  let mode = 'spill', pct = 80, R = flRun(mode, pct);
+  let mode = 'spill', pct = 80, R = flRun(mode, pct), lit = -1;
   const out = root.querySelector('#cr-fl-out'), pIn = root.querySelector('#cr-fl-p'), pV = root.querySelector('#cr-fl-p-v');
   const modeEl = root.querySelector('#cr-fl-mode');
   const F = fig(root.querySelector('#cr-fl'), (s, W) => {
@@ -1743,7 +1707,8 @@ function flow(root) {
       const Y = v => y + 32 + ch - ch * v / max;
       o += S.text(0, y + 12, title, { class: 't-s t-b' });
       for (const g of [0, max / 2, max]) { o += S.line(x0, Y(g), x1, Y(g), { class: 'ln', opacity: 0.35 }); o += S.text(x0 - 6, Y(g) + 4, unit(g), { class: 't-s t-dim', 'text-anchor': 'end' }); }
-      if (line) { o += S.line(x0, Y(line[0]), x1, Y(line[0]), { class: 'ln dead' }); o += S.text(x1, Y(line[0]) - 5, line[1], { class: 't-s t-hi', 'text-anchor': 'end' }); }
+      // the machine's limit is a threshold, drawn in ink: carmine is kept for the crash or stall that meets it
+      if (line) { o += S.line(x0, Y(line[0]), x1, Y(line[0]), { class: 'thr' }); o += S.text(x1, Y(line[0]) - 5, line[1], { class: 't-s t-dim', 'text-anchor': 'end' }); }
       let d = '', pen = false;
       for (const pt of R.pts) {
         const v = val(pt);
@@ -1759,8 +1724,11 @@ function flow(root) {
     const mark = (t, txt) => {
       const x = X(t), y = Ym(mode === 'none' ? 16e9 : R.mem);
       o += S.line(x - 7, y - 7, x + 7, y + 7, { class: 'cross' }) + S.line(x - 7, y + 7, x + 7, y - 7, { class: 'cross' });
-      const w = tw(txt, 13, false, 600);
-      o += S.text(clamp(x, w / 2, W - w / 2), y + 24, txt, { class: 't-s t-hi t-b', 'text-anchor': 'middle' });
+      // centred on the cross when it fits, beside it near an edge; above it when the 16 GB line leaves
+      // room, else below: the words never sit on the line they mark
+      const w = tw(txt, 13, false, 600), mid = x - w / 2 >= 0 && x + w / 2 <= W, up = y - Ym(16e9) > 40;
+      const [tx, anc] = mid ? [x, 'middle'] : x < W / 2 ? [x + 12, 'start'] : [x - 12, 'end'];
+      o += S.text(tx, up ? y - 14 : y + (mid ? 24 : 21), txt, { class: 't-s t-hi t-b', 'text-anchor': anc });
       o += S.line(x, Yf(2000), x, Yf(0), { class: 'ln dead' });
     };
     if (R.dead !== null) mark(R.dead, `out of memory at ${hm(R.dead)}`);
@@ -1779,57 +1747,17 @@ function flow(root) {
       ['After six hours', state[0], state[1], state[2]],
       ['Pages fetched', short(R.total), 'in six hours', false],
       ['Frontier spilled to disk', mode === 'spill' ? bytes(R.disk) : '–', mode === 'spill' ? 'read back as queues drain' : 'no spilling', false],
-    ].map(([kk, vv, nn, bad]) => `<div><div class="k">${kk}</div><div class="v${bad ? ' red' : ''}">${vv}</div><div class="n">${nn}</div></div>`).join('');
+    ].map(([kk, vv, nn, bad], i) => `<div${i === lit ? ' class="on"' : ''}><div class="k">${kk}</div><div class="v${bad ? ' red' : ''}">${vv}</div><div class="n">${nn}</div></div>`).join('');
     F.redraw();
   };
-  modeEl.addEventListener('click', e => { const b = e.target.closest('[data-m]'); if (b) { mode = b.dataset.m; show(); } });
-  pIn.addEventListener('input', () => { pct = +pIn.value; show(); });
+  modeEl.addEventListener('click', e => { const b = e.target.closest('[data-m]'); if (b) { mode = b.dataset.m; lit = -1; show(); } });
+  pIn.addEventListener('input', () => { pct = +pIn.value; lit = -1; show(); });
+  SEL.fl = (m, p, tile = -1) => { mode = m; pct = p; pIn.value = p; lit = tile; show(); };
   pIn.value = pct;
   show();
 }
 
-/* ============================================================ deep links */
 const SEL = {};
-function hashHook(root) {
-  const pick = h => {
-    let m;
-    if ((m = /^#?crawler-contract-g(\d)$/.exec(h)) && SEL.contract) SEL.contract(+m[1]);
-    else if ((m = /^#?crawler-plug-(\d)$/.exec(h)) && SEL.plug) SEL.plug(+m[1]);
-    else if ((m = /^#?crawler-break-([a-z]+)$/.exec(h)) && SEL.brk) SEL.brk(m[1]);
-  };
-  const onHash = () => { let h = ''; try { h = decodeURIComponent(location.hash); } catch (e) { /* ignore */ } pick(h); };
-  window.addEventListener('hashchange', onHash);
-  onLeave(() => window.removeEventListener('hashchange', onHash));
-  // the same link clicked twice changes no hash, so clicks pick too; root is the course's lasting
-  // <main>, so the listener goes when the sheet does, or every visit would add one more
-  const onClick = e => { const a = e.target.closest('a[href^="#crawler-"]'); if (a) pick(a.getAttribute('href')); };
-  root.addEventListener('click', onClick);
-  onLeave(() => root.removeEventListener('click', onClick));
-  onHash();
-}
-const toFig = (root, sel) => {
-  if (window.innerWidth < 980) root.querySelector(sel).scrollIntoView({ behavior: L.reduced() ? 'auto' : 'smooth', block: 'start' });
-};
-// On a phone a stepper rides along the bottom of its figure. When a step lights up a strip of the
-// drawing (y0..y1 inside host) that sits behind the stepper or above the screen, scroll just far
-// enough to show it. Only while the stepper is stuck and on screen, so a playing figure never pulls
-// the page back to itself once the reader has scrolled away. A strip taller than the gap gives up its
-// margins first: its core c0..c1 shows whole, centred, if it can, else from its top.
-const keepInView = (host, steps, y0, y1, c0 = y0, c1 = y1) => {
-  if (!host.offsetWidth || getComputedStyle(steps).position !== 'sticky') return;
-  const st = steps.getBoundingClientRect();
-  if (st.bottom <= 0 || st.top >= innerHeight) return;
-  const r = host.getBoundingClientRect(), a = r.top + y0, b = r.top + y1;
-  const bar = document.getElementById('top'), barH = bar ? bar.offsetHeight : 0;
-  const top = (bar ? Math.max(0, bar.getBoundingClientRect().bottom) : 0) + 8, bottom = Math.min(innerHeight, st.top) - 8;
-  if (a >= top && b <= bottom) return;
-  const land = (from, up) => b - a <= bottom - from ? (up ? from : bottom - (b - a))
-    : (c1 - c0 <= bottom - from + 16 ? (from + bottom - (c1 - c0)) / 2 : from) - (c0 - y0);
-  let to = a < top ? land(barH + 8, true) : land(top, false);
-  const away = land(8, false);
-  if (a >= top && a - away >= 8 && scrollY + a - away > 140 && matchMedia('(max-width: 979px)').matches) to = away;
-  window.scrollBy({ top: a - to, behavior: L.reduced() ? 'auto' : 'smooth' });
-};
 
 /* ============================================================ pull the plug */
 const MARKS = { '!': 'bad', '?': 'warn', '+': 'chg' };
@@ -1864,11 +1792,12 @@ function plLayout(W, b) {
   return { cols, gap, cw, stacked, rh, rg, hh, colH, top, H: top + bands * colH + (bands - 1) * 14 + 2 };
 }
 const PL_GROUPS = [['One fetch', 0, 4], ['Its links', 4, 6], ['Restarts', 6, 8]];
-function plug(root) {
-  const list = root.querySelector('#cr-pl-list'), capEl = root.querySelector('#cr-pl-cap');
-  const keyEl = root.querySelector('#cr-pl-key'), viewEl = root.querySelector('#cr-pl-view');
-  let cur = 2, view = 'crash';
-  const F = fig(root.querySelector('#cr-pl'), (s, W) => {
+// Two copies of one figure: the fetch in one lesson, its links and the restarts in the next. A beat
+// sets the crash point and the view; a moment tapped on the timeline opens that crash point's beats.
+function plugFig(root, at, first) {
+  const host = root.querySelector('#' + at), keyEl = root.querySelector(`#${at}-key`);
+  let cur = first, view = 'crash';
+  const F = fig(host, (s, W) => {
     const b = plState(cur, view), g = plLayout(W, b), n = CRASH.length;
     let o = '';
     const x0 = 22, x1 = W - 22, X = i => x0 + (x1 - x0) * i / (n - 1), ty = 44;
@@ -1879,7 +1808,7 @@ function plug(root) {
       o += S.text((l + r) / 2, 16, name, { class: 't-s t-dim', 'text-anchor': 'middle' });
     });
     // each moment's hit area is a 48 px band reaching halfway to its neighbours (26 px at most), so
-    // a tap never lands on the wrong number; on a phone the list of crash points is the large target
+    // a tap never lands on the wrong number
     const half = Math.min((x1 - x0) / (2 * (n - 1)), 26);
     CRASH.forEach((c, i) => {
       const x = X(i), on = i === cur;
@@ -1890,6 +1819,7 @@ function plug(root) {
     });
     const title = `${cur + 1}. ${CRASH[cur].s}`, tw0 = tw(title, 13, false, 600);
     o += S.text(clamp(X(cur), tw0 / 2 + 1, W - tw0 / 2 - 1), ty + 36, title, { class: 't-s t-b t-hi', 'text-anchor': 'middle' });
+    // the frontier, the page store, the seen set and node 7, and what each holds
     PL_COLS.forEach(([c, name, ic], k) => {
       const x = 1 + (k % g.cols) * (g.cw + g.gap), y = g.top + Math.floor(k / g.cols) * (g.colH + 14);
       o += ico[ic](x + 13, y + 13, 22, 'ic');
@@ -1912,50 +1842,34 @@ function plug(root) {
   }, { height: w => plLayout(w, plState(cur, view)).H,
     label: 'A timeline of eight crash points in the life of one URL, and the state of the frontier, the page store, the seen set and node 7 at the chosen point.' });
   const show = () => {
-    const c = CRASH[cur];
-    const [lead, txt] = view === 'crash' ? ['Left behind.', c.left] : view === 'after' ? ['Recovery.', c.rec] : ['If the rule were broken.', c.broken];
-    capEl.innerHTML = `<h3><span class="cn">${cur + 1}</span>${c.t}</h3><p><b>${lead}</b> ${txt}</p>` +
-      `<p class="rule"><b>Rule:</b> ${c.rule}</p>` +
-      `<p class="keeps"><span class="dim">${view === 'broken' ? 'Would break' : 'At stake'}</span>${c.keeps.map(gchip).join('')}</p>`;
-    for (const x of list.querySelectorAll('[data-c]')) x.setAttribute('aria-pressed', String(+x.dataset.c === cur));
-    for (const x of viewEl.querySelectorAll('[data-v]')) x.setAttribute('aria-pressed', String(x.dataset.v === view));
     const used = new Set(), b = plState(cur, view);
     for (const [col] of PL_COLS) for (const [, v] of b[col]) { const m = /[!?+]$/.exec(v); if (m) used.add(m[0]); }
     keyEl.innerHTML = [['+', 'chg', 'changed by recovery'], ['?', 'warn', 'at risk'], ['!', 'bad', 'broken']]
       .filter(([m]) => used.has(m)).map(([, k, t]) => `<span><i class="sw ${k}"></i>${t}</span>`).join('');
     F.redraw();
   };
-  list.innerHTML = PL_GROUPS.map(([name, a, z]) => `<h3 class="fg">${name}</h3>` + CRASH.slice(a, z).map((c, j) =>
-    `<button type="button" class="fail" data-c="${a + j}" aria-pressed="false"><span class="n">${a + j + 1}</span><span>${c.t}</span></button>`).join('')).join('');
-  list.addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) { cur = +b.dataset.c; show(); toFig(root, '#cr-pl-view'); } });
-  root.querySelector('#cr-pl').addEventListener('click', e => { const g = e.target.closest('[data-c]'); if (g) { cur = +g.dataset.c; show(); } });
-  viewEl.addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (b) { view = b.dataset.v; show(); } });
-  SEL.plug = n => { if (CRASH[n - 1]) { cur = n - 1; show(); } };
+  host.addEventListener('click', e => { const g = e.target.closest('[data-c]'); if (g) location.hash = '#crawler-plug-' + (+g.dataset.c + 1); });
   show();
+  return (n, v) => { if (CRASH[n - 1]) { cur = n - 1; view = v; show(); } };
+}
+function plug(root) {
+  SEL.plugA = plugFig(root, 'cr-pl', 0);
+  SEL.plugB = plugFig(root, 'cr-rs', 4);
 }
 
 /* ============================================================ break a part */
 function breakIt(root) {
-  const list = root.querySelector('#cr-br-list'), capEl = root.querySelector('#cr-br-cap');
+  const capEl = root.querySelector('#cr-br-cap');
   let cur = FAILS[0];
   const F = fig(root.querySelector('#cr-br'), (s, W, H) => {
     drawPlan(s, W, H, { ...cur.o, sub: W >= 640 ? BR_SUB : null, noBubbles: true, animate: false });
   }, { height: w => w < 640 ? 600 : clamp(w * 0.5, 360, 440), label: 'The site plan with the chosen failure crossed out and the path that carries on highlighted.' });
+  // what the failure is, what stops and the rule are the beat's words; the drawing's caption says how
+  // it is noticed and which promises the rule keeps
   const show = () => {
-    capEl.innerHTML = `<h3><span class="cn">${FAILS.indexOf(cur) + 1}</span>${cur.t}</h3><p>${cur.w}</p>` +
-      `<p class="meta"><b>Noticed by:</b> ${cur.d}</p><p class="rule"><b>Rule:</b> ${cur.r}</p>` +
-      `<p class="keeps"><span class="dim">Keeps</span>${cur.k.map(gchip).join('')}</p>`;
-    for (const x of list.querySelectorAll('[data-f]')) x.setAttribute('aria-pressed', String(x.dataset.f === cur.id));
+    capEl.innerHTML = `<p class="meta"><b>Noticed by:</b> ${cur.d}</p><p class="keeps"><span class="dim">Keeps</span>${cur.k.map(gchip).join('')}</p>`;
     F.redraw();
   };
-  list.innerHTML = FAIL_GROUPS.map(([g, name]) => `<h3 class="fg">${name}</h3>` + FAILS.filter(f => f.g === g).map(f =>
-    `<button type="button" class="fail" data-f="${f.id}" aria-pressed="false"><span class="n">${FAILS.indexOf(f) + 1}</span><span>${f.t}</span></button>`).join('')).join('');
-  list.addEventListener('click', e => {
-    const b = e.target.closest('[data-f]');
-    if (!b) return;
-    cur = FAILS.find(f => f.id === b.dataset.f);
-    show(); toFig(root, '#cr-br');
-  });
   SEL.brk = id => { const f = FAILS.find(x => x.id === id); if (f) { cur = f; show(); } };
   show();
 }
@@ -1979,29 +1893,371 @@ function cards(root) {
   }).join('');
 }
 
+/* ============================================================ the beats */
+// Every lesson's beats, in reading order. A beat names the stage item it shows, its words, and the
+// call that puts the item's figure in the state the words describe. Every number quoted is what
+// that state of the figure shows.
+const { stepTo, seqTo, seqBeats, nextBeat } = L;
+const sel = (k, ...a) => () => SEL[k](...a);
+
+function lessonBeats(root) {
+  const B = (id, list) => L.beats(root.querySelector('#' + id), list);
+
+  B('crawler-plan', [
+    { it: 'intro' },
+    ...PLAN_STEPS.map((p, i) => ({ it: 'plan', text: p.cap, go: () => stepTo(root, 'cr-plan-steps', i), ...(i ? {} : { kick: 'One URL, from the frontier and back' }) })),
+    { it: 'recap' },
+  ]);
+
+  B('crawler-contract', [
+    { it: 'intro' },
+    ...PROM.flatMap((p, i) => [
+      { it: 'ct', id: `crawler-contract-g${i + 1}`, kick: `G${i + 1} · ${p.name}`, text: p.line, go: sel('contract', i + 1) },
+      { it: 'card', kick: `G${i + 1} · Holds while`, text: p.holds, go: sel('contract', i + 1) },
+    ]),
+    { it: 'ct', kind: 'rule', go: sel('contract', 0),
+      text: '<b>Write each promise so that it can be tested.</b> “Polite” alone cannot be checked; “one request at a time, and a gap of ten times the last response” can, from the fetch logs. The last three lessons test every promise by breaking things.' },
+    { it: 'recap' },
+  ]);
+
+  B('crawler-numbers', [
+    { it: 'intro' },
+    { it: 'num', kick: '1 · Little’s law', go: sel('num', 'irl', 1),
+      text: 'IRLbot fetched about 1,789 pages a second, and a fetch takes about half a second. Pages a second times seconds a fetch is how many requests are open at any moment: about 895. That sizes the fetchers.' },
+    { it: 'num', kick: '2 · Politeness', go: sel('num', 'irl', 2),
+      text: 'Each host gives one page per fetch and gap: half a second, then ten times that, 5.5 s in all. So about 9,840 hosts must have a URL ready at every moment, or fetchers sit idle while the hosts they could ask wait out their gaps.' },
+    { it: 'num', kind: 'rule', go: sel('num', 'irl', 2),
+      text: '<b>Size the frontier in hosts, not URLs.</b> A billion URLs on a hundred hosts cannot keep a thousand fetchers busy.' },
+    { it: 'num', kick: '3 · Links', go: sel('num', 'irl', 4),
+      text: 'IRLbot parsed 394 billion links out of 6.38 billion pages, about 62 a page. At its rate that is 111,000 seen-tests a second, nearly all for URLs already known: far too many to answer with one disk read each.' },
+    { it: 'num', go: sel('num', 'irl', 5),
+      text: 'Over 30 days, 6.5 new URLs a page add up to 30 billion URLs to remember. A Bloom filter at 19.2 bits a URL holds them in 72 GB of memory; exact 8-byte fingerprints take 241 GB, on disk.' },
+    { it: 'num', kick: '4 · Same rate, bigger pages', go: sel('num', 'cc', 3),
+      text: 'Common Crawl’s December 2025 crawl also fetched about 1,790 pages a second. But it stores about 185 KB a page, uncompressed, against IRLbot’s 22 KB: 2.6 Gbit/s of downloads, and 28.5 TB a day.' },
+    { it: 'num', go: sel('num', 'big', 2),
+      text: 'Ten times IRLbot’s rate needs ten times everything: about 98,000 hosts ready at every moment and 1.1 million seen-tests a second. The bandwidth, 26.5 Gbit/s, is the easy part.' },
+    { it: 'num', kind: 'rule', go: sel('num', 'irl', -1),
+      text: '<b>Politeness, not bandwidth, sets the shape.</b> Every number here grows with the page rate, but the ones that hurt are the hosts that must be ready and the seen-tests a second.' },
+    { it: 'num', kind: 'try', go: sel('num', 'irl', -1),
+      text: 'Drag the inputs, or pick a preset. A longer gap multiplies the hosts that must be ready; more links per page multiply the seen-tests.' },
+    { it: 'recap' },
+  ]);
+
+  B('crawler-frontier', [
+    { it: 'intro' },
+    { it: 'fr', kick: '1 · One queue for everything', go: sel('fr', 'fifo', 10, 1),
+      text: 'Four fetchers, five hosts, twenty seconds, and 40 URLs that arrive the way links bring them, bunched by host. Each bar is one request. With one queue, a free fetcher takes the next URL whatever its host, and up to 4 requests hit one host at once.' },
+    { it: 'fr', go: sel('fr', 'fifo', 10, 2),
+      text: 'Carmine bars overlap another request to the same host. All 40 pages are fetched quickly, but in bursts that a small site feels, and bursts like these get crawlers blocked.' },
+    { it: 'fr', kick: '2 · One queue that waits', go: sel('fr', 'wait', 10, 0),
+      text: 'So make the queue wait its turn: a fetcher takes the next URL, then sleeps until that URL’s host may be asked again. Politeness holds, but URLs come bunched by host, so every fetcher ends up waiting on the same one: 7 pages in twenty seconds.' },
+    { it: 'fr', go: sel('fr', 'wait', 10, 3),
+      text: 'The dashed lines are the waits, ten times each fetch: a host that took 0.5 s is left alone for 5 s. The fetchers are busy 4% of the time, queued behind one host while the URLs of four others sit further back.' },
+    { it: 'fr', kick: '3 · A queue per host', go: sel('fr', 'heap', 10, 0),
+      text: 'Now one queue per host, and a heap that holds each host’s next allowed time. A free fetcher takes the host whose wait ended first. No host ever sees two requests at once, and 22 pages are fetched, three times as many.' },
+    { it: 'fr', go: sel('fr', 'heap', 10, 3),
+      text: 'The fetchers are still idle most of the time, busy 13%, because five hosts are far too few: when every host is waiting out its gap, a free fetcher has nowhere to go.' },
+    { it: 'fr', kind: 'rule', go: sel('fr', 'heap', 10, 3),
+      text: '<b>Keep many more hosts ready than there are fetchers.</b> Mercator kept about three back queues per fetcher thread, so another host was nearly always ready.' },
+    { it: 'fr', go: sel('fr', 'heap', 1, 0),
+      text: 'Shrink the gap to one fetch time and all 40 pages are fetched, still one request per host at a time. The gap trades politeness against speed; ten times the last fetch is the textbook’s rule of thumb.' },
+    { it: 'fr', kind: 'try', go: sel('fr', 'heap', 10),
+      text: 'Switch designs and drag the gap. Watch the shortest gap at one host, and how busy the fetchers are.' },
+    { it: 'recap' },
+  ]);
+
+  const fq = i => ({ it: 'fq', text: FQ[i].cap, go: () => stepTo(root, 'cr-fq-steps', i) });
+  B('crawler-queues', [
+    { it: 'intro' },
+    { ...fq(0), kick: '1 · A fetch, on lease' }, fq(1), fq(2),
+    { it: 'fq', kind: 'rule', go: () => stepTo(root, 'cr-fq-steps', 2),
+      text: '<b>Never remove a URL when a fetcher takes it.</b> Lease it, and remove it once its page is stored, or a crash in between loses it.' },
+    fq(3),
+    { ...fq(4), kick: '2 · An empty queue refills' }, fq(5), fq(6), fq(7),
+    { it: 'fq', kick: '3 · On disk, on lease', go: () => stepTo(root, 'cr-fq-steps', -1),
+      text: '<b>The frontier lives on disk.</b> Each queue keeps its head and tail in memory and the rest in files, so it can grow without limit while reads and appends stay sequential.' },
+    { it: 'fq', go: () => stepTo(root, 'cr-fq-steps', -1),
+      text: '<b>The lease outlives the fetch.</b> Every fetch has a hard timeout of one minute, well inside a five-minute lease. A lease can only run out on a fetcher that has died, so a host never gets a second request while its first is still open.' },
+    { it: 'spec', kick: '4 · The whole algorithm',
+      text: 'The frontier in full. <code>next</code> leases a URL; <code>stored</code> removes it, sets the host’s next due time and puts the queue back on the heap; <code>refill</code> gives an empty queue a new host.' },
+    { it: 'recap' },
+  ]);
+
+  B('crawler-hosts', [
+    { it: 'intro' },
+    ...seqBeats(root, 'seq', 'cr-sq', HC_SEQ.known, 'known', { kick: '1 · A host it knows' }),
+    ...seqBeats(root, 'seq', 'cr-sq', HC_SEQ.new, 'new', { kick: '2 · A new host' }),
+    { it: 'seq', kick: '3 · Lookups that never block', go: seqTo(root, 'cr-sq', 'new', 1),
+      text: '<b>Resolve ahead.</b> A lookup can take seconds, and standard resolver libraries block the thread that calls them. Most large crawlers run their own resolver, so lookups happen while fetchers work on hosts that are ready.' },
+    { it: 'seq', go: seqTo(root, 'cr-sq', 'new', 2),
+      text: '<b>Retry with growing waits, and cache failures too.</b> Mercator’s resolver tried about five times, waiting from one second up to about 90. A name that does not resolve is remembered for a while, so a thousand links to a dead host cost one lookup.' },
+    { it: 'seq', go: seqTo(root, 'cr-sq', 'new', -1),
+      text: '<b>Politeness by address as well as by name.</b> Thousands of small sites can share one server. A cap on requests per IP address keeps one machine from carrying a whole hosting company’s share.' },
+    { it: 'seq', kind: 'rule', go: seqTo(root, 'cr-sq', 'new', 5),
+      text: '<b>Check robots.txt when a URL is fetched, not when it is found.</b> A URL can wait in the frontier for weeks, and the rules can change meanwhile.' },
+    { it: 'recap' },
+  ]);
+
+  const rb = (o, p) => sel('rb', o, p);
+  B('crawler-robots', [
+    { it: 'intro' },
+    { it: 'rb', kick: '1 · Longest match wins', go: rb('200', '/private/notes.html'),
+      text: 'shop.example’s robots.txt has five rules for every crawler. The path <code>/private/notes.html</code> matches one of them, <code>Disallow: /private/</code>, so it may not be fetched.' },
+    { it: 'rb', go: rb('200', '/private/press/2025.html'),
+      text: '<code>/private/press/2025.html</code> matches two rules. Of the rules that match, the one with the most characters decides: <code>Allow: /private/press/</code>, 15 characters, beats <code>Disallow: /private/</code>, 9.' },
+    { it: 'rb', go: rb('200', '/search/about'),
+      text: 'The order of the lines does not matter, only their length: <code>/search/about</code> may be fetched, and every other search page may not. If an Allow and a Disallow are equally long, Allow wins.' },
+    { it: 'rb', kick: '2 · Two wildcards', go: rb('200', '/files/report.pdf'),
+      text: '<code>*</code> matches any run of characters, and <code>$</code> at the end means the path must end there. So <code>Disallow: /*.pdf$</code> covers every path that ends in <code>.pdf</code>.' },
+    { it: 'rb', go: rb('200', '/files/report.pdf?v=2'),
+      text: 'The query is part of what rules match. <code>/files/report.pdf?v=2</code> does not end at <code>.pdf</code>, so no rule matches, and a path no rule matches may be fetched.' },
+    { it: 'rb', kind: 'try', go: rb('200', '/a/b.html'),
+      text: 'Type a path or pick one, and see which rules match and which one decides.' },
+    { it: 'rb', kick: '3 · When the file fails', go: rb('404', '/private/notes.html'),
+      text: 'Now the request for robots.txt itself fails. A 4xx answer means the site has no robots.txt, so there are no rules: every path may be fetched, even <code>/private/notes.html</code>.' },
+    { it: 'rb', go: rb('503', '/a/b.html'),
+      text: 'A 5xx answer, or no answer at all, is different: the rules exist but are unknown. RFC 9309 says the crawler must then assume the whole site is disallowed, until robots.txt can be read.' },
+    { it: 'rb', go: rb('redir', '/private/notes.html'),
+      text: 'A crawler should follow at least five redirects to find robots.txt. After more than five it may treat the file as unavailable, like a 4xx: no rules.' },
+    { it: 'rb', kind: 'rule', go: rb('503', '/a/b.html'),
+      text: '<b>Unknown rules mean fetch nothing.</b> A missing file is permission; a broken one is not.' },
+    ...seqBeats(root, 'sf', 'cr-sf', HC_SEQ.fail, 'fail', { kick: '4 · A failure, step by step' }),
+    { it: 'rb', go: rb('200', '/private/press/2025.html'),
+      text: '<b>Cache the rules for a day at most,</b> and parse at least the first 500 KiB of the file. <code>Crawl-delay</code> is not in the standard: Google ignores it, and some crawlers honour it.' },
+    { it: 'recap' },
+  ]);
+
+  const nm = (u, l) => sel('nm', u, l);
+  B('crawler-seen', [
+    { it: 'intro' },
+    { it: 'nm', kick: '1 · Same page, many spellings', go: nm(NM_EX[0], -1),
+      text: 'A link as found on a page. Case in the host, a default port, a <code>./</code> and a fragment: none of them changes what the server returns. Seven rules from RFC 3986, applied in order, spell it one way.' },
+    { it: 'nm', go: nm(NM_EX[0], 1),
+      text: 'Lowercase the scheme and the host. The path keeps its case, because a server may treat <code>/A</code> and <code>/a</code> as different pages.' },
+    { it: 'nm', go: nm(NM_EX[0], 4),
+      text: 'Remove the <code>.</code> segment, which means “this directory”: <code>/a/./b.html</code> is <code>/a/b.html</code>.' },
+    { it: 'nm', go: nm(NM_EX[0], 5), text: 'Drop port 80, the default for http.' },
+    { it: 'nm', go: nm(NM_EX[0], 6),
+      text: 'Drop the fragment: <code>#top</code> only scrolls the page, and a browser never sends it to the server. What is left is the page’s own address, so this link brings nothing new.' },
+    { it: 'nm', kick: '2 · Relative links and escapes', go: nm(NM_EX[1], 0),
+      text: 'Most links are relative. <code>../c.html?x=%7e1</code>, found on <code>/a/b.html</code>, is first resolved against the page’s address.' },
+    { it: 'nm', go: nm(NM_EX[1], 3),
+      text: '<code>%7e</code> is an escaped <code>~</code>, a character that never needs escaping, so it is decoded. Escapes of letters, digits and <code>-._~</code> are the only ones that are always safe to decode.' },
+    { it: 'nm', go: nm(NM_EX[1], 4), text: 'Then <code>..</code> climbs one directory, from <code>/a/</code> to the root.' },
+    { it: 'nm', go: nm(NM_EX[4], 2),
+      text: 'Not every escape may go. <code>%2f</code> is an escaped slash; decoding it would turn one path segment into two, a different address. It only has its hex digits uppercased.' },
+    { it: 'nm', kind: 'rule', go: nm(NM_EX[4], -1),
+      text: '<b>Normalize only by rules that are safe for every site.</b> Many crawlers also drop session ids or sort query parameters, but those can merge URLs that really differ, so they are applied per site, by rule.' },
+    { it: 'nm', kind: 'try', go: nm(NM_EX[3], -1), text: 'Type a link or pick one, and watch each rule apply.' },
+    { it: 'nm', kick: '3 · Then a fingerprint', go: nm(NM_EX[1], -1),
+      text: 'The key is hashed to a 64-bit fingerprint: 8 bytes standing in for a URL that averages far more. Fingerprints sort, merge and compare fast, and every spelling of a page gets the same one.' },
+    { it: 'nm', go: nm(NM_EX[1], -1),
+      text: '<b>Collisions are a choice.</b> Among ten billion URLs about three pairs share a 64-bit fingerprint, and each pair is treated as one URL, so one page of each pair is never fetched. 128 bits make that negligible, at twice the space.' },
+    { it: 'recap' },
+  ]);
+
+  B('crawler-bloom', [
+    { it: 'intro' },
+    { it: 'bf', kick: '1 · Add and test', go: sel('bf', 0),
+      text: 'A Bloom filter small enough to see: 48 bits, all 0, and 3 hash functions. Real ones have billions of bits.' },
+    { it: 'bf', go: sel('bf', 1, 'add'),
+      text: 'Add <code>example.org/</code>: hash it 3 ways, each hash picking one of the 48 bits, and set those bits to 1. Here they are bits 21, 22 and 42.' },
+    { it: 'bf', go: sel('bf', 4, 'add'),
+      text: 'Three more URLs, three bits each. The last, <code>news.example/world</code>, found bit 30 already set by another URL: bits are shared, which is how the filter stays small. 11 of 48 bits are now 1.' },
+    { it: 'bf', go: sel('bf', 4, 'test', 'example.org/contact'),
+      text: 'Test <code>example.org/contact</code>: its bits are 19, 30 and 39. Bits 19 and 39 are 0, and an added URL would have set them, so it is <b>definitely new</b>. No disk is touched.' },
+    { it: 'bf', go: sel('bf', 4, 'test', 'example.org/a/b.html'),
+      text: 'Test a URL that was added: all its bits are 1. But the filter cannot tell that from coincidence, so its answer is only <b>maybe seen</b>.' },
+    { it: 'bf', kick: '2 · A false positive', go: sel('bf', 4, 'fp'),
+      text: '<code>example.org/p/57</code> was never added, yet its bits, 7 and 29, were both set by other URLs. Trusted alone, the filter would call it seen, and the page would never be fetched.' },
+    { it: 'bfm', kick: '3 · The arithmetic', go: sel('bfm', 19.2, 13, 0),
+      text: 'With m bits for n URLs and k hashes, the false-positive rate is about (1 − e<sup>−kn/m</sup>)<sup>k</sup>, lowest at k = 0.69 m/n. At 19.2 bits a URL and 13 hashes, it is 1 in 10,000.' },
+    { it: 'bfm', go: sel('bfm', 19.2, 13, 1),
+      text: 'That costs 72 GB of memory for 30 billion URLs, against 240 GB for exact 8-byte fingerprints.' },
+    { it: 'bfm', go: sel('bfm', 10, 7, 0),
+      text: 'Ten bits a URL, with the best k of 7, give 0.8%: about half the memory, and about eighty times the errors.' },
+    { it: 'bfm', go: sel('bfm', 19.2, 13, 2),
+      text: '<b>A false positive loses a page.</b> Reading “maybe seen” as “seen” drops a new URL for good. At 1 in 10,000, over IRLbot’s 41.5 billion new URLs, a filter-only crawler would silently skip about 4 million pages.' },
+    { it: 'bfm', kick: '4 · Only “new” is trusted', go: sel('bfm', 19.2, 13, 3),
+      text: 'So the filter only answers “new”. A definite “new” skips the disk entirely. A “maybe” goes to the exact set: sorted fingerprints on disk, with a cache of popular URLs in front, as Mercator had.' },
+    { it: 'bfm', go: sel('bfm', 19.2, 13, 3),
+      text: '<b>Batch, sort, merge.</b> 111,000 checks a second are too many for one disk read each. IRLbot’s DRUM collects checks into buckets, sorts each, and answers a whole bucket in one sequential pass over the disk file. The sort also brings two copies of one new URL together, so it leaves the batch once.' },
+    { it: 'bfm', kind: 'rule', go: sel('bfm', 19.2, 13, 2),
+      text: '<b>A seen set that wrongly says “seen” loses data silently.</b> Choose the fingerprint size and the filter’s rate for a loss you can name, and write the number down.' },
+    { it: 'bf', kind: 'try', go: sel('bf', 4), text: 'Add URLs, test them, or hunt for a false positive.' },
+    { it: 'bfm', kind: 'try', go: sel('bfm', 19.2, 13),
+      text: 'Drag the bits per URL and the number of hashes. Past the best k, more hashes make the filter worse.' },
+    { it: 'recap' },
+  ]);
+
+  const sh = e => sel('sh', e);
+  B('crawler-dupes', [
+    { it: 'intro' },
+    { it: 'sh', kick: '1 · Exact copies first', go: sh('same'),
+      text: 'Page B is an exact copy of page A, found at another address. Their SHA-256 digests are equal, so one lookup in the digest index catches B before anything else runs.' },
+    { it: 'sh', go: sh('same'),
+      text: `The digest is ${Book.blockLink('content-addressing', 'content addressing')}, as in Dropbox: equal bytes, equal name. B is stored as a short revisit record that points at A, as ${lessonLink('crawler-store')}, shows.` },
+    { it: 'sh', kick: '2 · A hash that sees “nearly”', go: sh('date'),
+      text: 'Now B differs from A only in its date line. The digests have nothing in common: change one byte and a cryptographic hash changes completely. That is its job, and no help here.' },
+    { it: 'sh', go: sh('date'),
+      text: 'Simhash is built the other way round: similar pages get similar fingerprints. These two differ in 1 bit of 64.' },
+    { it: 'sh', go: sh('date'),
+      text: '<b>Building one.</b> Split the page into features, here pairs of words, and hash each to 64 bits. For each bit position, add 1 for every feature whose hash has a 1 there and subtract 1 for every 0. The sign of each sum is one bit of the fingerprint.' },
+    { it: 'sh', go: sh('ad'),
+      text: 'A different advert: 2 bits differ. An edit changes only the few features that touch it, and a few votes rarely flip a sum’s sign.' },
+    { it: 'sh', go: sh('other'),
+      text: 'Another story, with the same date line and advert: 34 bits differ, about the 32 in which any two unrelated pages differ by chance.' },
+    { it: 'sh', go: sh('date'),
+      text: 'At web scale, Google found fingerprints within 3 bits of each other the right test for about 8 billion pages. So B, 1 bit from A, is marked as a near-copy of A.' },
+    { it: 'sh', go: sh('para'),
+      text: 'A rewritten paragraph: 6 bits differ, more than 3, so simhash lets B through, though a reader would call it the same story. A threshold this tight misses some copies.' },
+    { it: 'sh', kind: 'rule', go: sh('para'), text: '<b>Simhash is a heuristic.</b> Use a match to mark a page, never to delete one.' },
+    { it: 'sh', kick: '3 · Finding the neighbours', go: sh('date'),
+      text: 'Comparing a new page with billions of fingerprints one by one is out of the question. Cut the 64 bits into four blocks of 16. Two fingerprints at most 3 bits apart differ in at most 3 blocks, so at least one block matches exactly.' },
+    { it: 'sh', go: sh('date'),
+      text: 'Index every fingerprint by each of its blocks, and four exact lookups find every candidate. Here 3 of the 4 blocks match, so any of them finds page A.' },
+    { it: 'sh', kind: 'try', go: sh('date'), text: 'Pick what page B is, and watch the digests and the 64 bits.' },
+    { it: 'recap' },
+  ]);
+
+  const wc = i => sel('wc', i);
+  B('crawler-store', [
+    { it: 'intro' },
+    { it: 'wc', kick: '1 · One file, many records', go: wc(3),
+      text: 'One WARC file, its records in the order they were written. The response record for <code>example.org/a/b.html</code> starts at byte 917,331,201. It holds the page’s HTTP headers and all 48,911 bytes of its body, compressed to 14,882.' },
+    { it: 'wc', go: wc(2),
+      text: 'Just before it is the request record, written with the response, so an archive can show exactly what the crawler asked for.' },
+    { it: 'hdr', go: wc(0),
+      text: 'The file opens with a warcinfo record: which crawler wrote it, and with what settings, such as <code>robots: obey</code>.' },
+    { it: 'wc', go: wc(3),
+      text: `<b>Reused: blob packing.</b> Many small objects go into a few big append-only files, with an index of where each one starts: Dropbox’s ${Book.blockLink('blob-packing', 'blob packing')}. A crawl writes the same shape in a standard format, so any archive tool can read it.` },
+    { it: 'wc', go: wc(3),
+      text: '<b>One record, one gzip member.</b> Each record is compressed on its own, so a reader can seek to an offset and decompress just that record.' },
+    { it: 'wc', kick: '2 · A revisit record', go: wc(6),
+      text: 'Later the crawler fetches <code>mirror.example/b.html</code>. Its payload digest is already in the digest index, so the record written is a revisit: new headers and a date, and a pointer to the response that holds the bytes.' },
+    { it: 'hdr', go: wc(6),
+      text: 'The revisit record in full: 611 bytes where a copy would take 14,882. <code>WARC-Refers-To</code> names the first response, and <code>WARC-Payload-Digest</code> is the digest the two share.' },
+    { it: 'wc', go: wc(6),
+      text: '<b>Reused: content addressing.</b> The payload digest names the content. A digest already in the index means the bytes are stored; only the pointer is new.' },
+    { it: 'wc', go: wc(6),
+      text: '<b>One digest, one owner.</b> The digest index is split across machines by the digest itself, as hosts are by name, so a copy of a page on any host finds the first one.' },
+    { it: 'wc', kick: '3 · Data, then pointer', go: wc(3),
+      text: 'A digest is registered only once its record is on disk, so a revisit can never point at nothing. Two copies stored in the same instant are both kept in full: a rare waste, never a loss.' },
+    { it: 'wc', go: wc(3),
+      text: '<b>The commit point.</b> A fetch is done once its record is on disk. Only then are the page’s links handed on and its URL removed from the frontier.' },
+    { it: 'wc', kind: 'rule', go: wc(3),
+      text: '<b>Never rewrite a WARC file.</b> Close it at a set size, and from then on only read it, copy it and check it.' },
+    { it: 'cdx', kick: '4 · The index',
+      text: 'A separate CDX index maps a URL and a time to a file, an offset and a length. The URL is written host first and reversed, so all of a site’s pages sort together.' },
+    { it: 'wc', kind: 'try', go: wc(6), text: 'Pick a record to read its header.' },
+    { it: 'recap' },
+  ]);
+
+  const rg = (...a) => sel('rg', ...a);
+  B('crawler-split', [
+    { it: 'intro' },
+    { it: 'why', kick: '1 · Why the host is the unit', go: sel('why', 'url'),
+      text: 'Three crawler machines and two sites. Split the work by URL and every machine fetches from every site, so each site’s gap would need all three machines to agree before every request.' },
+    { it: 'why', go: sel('why', 'host'),
+      text: 'Split by host and each site belongs to one machine. Its gap is one machine’s timer, its robots.txt one machine’s cache, its address one machine’s lookup. Only links cross the network.' },
+    { it: 'rg', kick: '2 · Hash mod N', go: rg('mod', 32, null, 2),
+      text: '48 hosts and four machines, A to D. The simplest split is machine = hash(host) mod 4. The shares come out fairly even: the busiest machine has 15 hosts, where an even share is 12.' },
+    { it: 'rg', go: rg('mod', 32, 'add', 1),
+      text: 'Add machine E, and now it is mod 5: 40 of the 48 hosts change owner, where a fair share for the newcomer is under 10. Every move resets a host’s timer and ships its queue across the network.' },
+    { it: 'rg', kind: 'rule', go: rg('mod', 32, 'add', 1),
+      text: '<b>Hash mod N moves nearly every host when N changes.</b> A crawl that adds machines while it runs cannot afford that.' },
+    { it: 'rg', kick: '3 · A hash ring', go: rg('ring', 32),
+      text: 'Now a ring. Each machine takes 32 points on it, and a host belongs to the first machine point clockwise from the host’s own hash.' },
+    { it: 'rg', go: rg('ring', 32, 'add', 1),
+      text: 'Add E: it takes over only the arcs just before its own points, 10 hosts here, a fair share, and every other host stays where it was.' },
+    { it: 'rg', go: rg('ring', 32, 'del', 1),
+      text: 'Remove D instead: only D’s own 13 hosts move, spread over the machines that remain.' },
+    { it: 'rg', go: rg('ring', 1, null, 2),
+      text: 'Why 32 points? With one point each, the arcs are uneven: the busiest of the four machines owns 24 of the 48 hosts, half the crawl.' },
+    { it: 'rg', go: rg('ring', 32, null, 2),
+      text: 'With 32 points each, the busiest owns 16 against an even 12, about what 48 hosts placed at random would give. Dozens of points per machine even out the shares.' },
+    { it: 'rg', kind: 'try', go: rg('ring', 32), text: 'Switch designs, add and remove machines, and drag the points per machine.' },
+    { it: 'why', kick: '4 · Links and hand-overs', go: sel('why', 'host'),
+      text: '<b>Links travel in batches.</b> A link to a host another machine owns goes into an outbox on disk and is sent with others. Links to very popular pages need not travel at all: every machine meets them anyway.' },
+    { it: 'why', go: sel('why', 'host'),
+      text: '<b>Hand over carefully.</b> A machine fetches its hosts only while it holds a lease on them. When a host moves, the old owner stops fetching it, then sends its queue and its last fetch time, and the new owner waits out the gap before its first request.' },
+    { it: 'why', kind: 'rule', go: sel('why', 'host'),
+      text: '<b>Never let two machines fetch one host at once.</b> Every hand-over carries the ring’s version number, so a machine with an old ring cannot take a host back.' },
+    { it: 'recap' },
+  ]);
+
+  const fl = (...a) => sel('fl', ...a);
+  B('crawler-flow', [
+    { it: 'intro' },
+    { it: 'fl', kick: '1 · No limits', go: fl('none', 80),
+      text: 'Six hours of one crawler machine with 16 GB of memory, fetching up to 1,800 pages a second. Its parser keeps up with only 80% of that, and nothing limits the queue of pages waiting for it.' },
+    { it: 'fl', go: fl('none', 80, 0),
+      text: 'Pages pile up 360 a second, 100 KB each, and the frontier grows too. Memory runs out within five minutes, and the machine crashes.' },
+    { it: 'fl', go: fl('none', 100, 0),
+      text: 'A parser that keeps up only delays the crash. Each page parsed adds 6.5 new URLs to the frontier and each fetch uses one up, so the frontier grows 5.5 URLs a page: memory runs out after about three hours.' },
+    { it: 'fl', kick: '2 · Limits that block', go: fl('block', 80),
+      text: 'Give every queue a limit. When the parse queue is full, fetchers wait for room instead of piling more pages into memory: the crawl slows to the parser’s pace, and memory stays put.' },
+    { it: 'fl', go: fl('block', 80, 0),
+      text: 'But the frontier fills up too, after about an hour, and refuses new URLs. The parser waits for the frontier, the fetchers wait for the parser, and nothing ever drains the frontier: the crawl is stuck.' },
+    { it: 'fl', kind: 'rule', go: fl('block', 80, 0),
+      text: '<b>A queue that grows by design must never block.</b> The frontier grows about 5.5 URLs for every page fetched; if it refuses URLs when full, the crawl deadlocks.' },
+    { it: 'fl', kick: '3 · Limits, and spill to disk', go: fl('spill', 80, 1),
+      text: 'So the frontier spills to disk instead. Memory stays flat, and fetching runs at the parser’s pace for all six hours: 31 million pages.' },
+    { it: 'fl', go: fl('spill', 80, 2), text: 'By the end, 14 GB of URLs wait on disk, read back as the queues in memory drain.' },
+    { it: 'fl', go: fl('spill', 80),
+      text: '<b>Fetching is the bottleneck by design.</b> Politeness caps the page rate; every stage after the fetch must keep up with it, or say that it cannot.' },
+    { it: 'fl', kind: 'try', go: fl('spill', 80), text: 'Switch policies and drag the parser’s speed.' },
+    { it: 'fl', kick: '4 · Traps and budgets', go: fl('spill', 80),
+      text: 'A site can generate new URLs forever, such as a calendar whose every page links to the next day. IRLbot gave each site a budget of pages that grows with how many other sites link to it; URLs beyond the budget wait behind everyone else’s.' },
+    { it: 'fl', go: fl('spill', 80),
+      text: '<b>Shedding is a rule.</b> When even disk runs short, the lowest-priority URLs are dropped by rule and counted, so the loss is chosen and visible.' },
+    { it: 'fl', kind: 'rule', go: fl('spill', 80),
+      text: '<b>A queue without a limit is a crash on a timer.</b> Give each one a limit and decide in advance what happens there: wait, spill to disk, or shed by a written rule.' },
+    { it: 'recap' },
+  ]);
+
+  // each crash point: what is left behind, what recovery does, and the rule, shown broken
+  const crashBeats = (set, from, to) => CRASH.slice(from, to).flatMap((c, j) => {
+    const n = from + j + 1;
+    return [
+      { it: 'pl', id: `crawler-plug-${n}`, kick: `Crash ${n} · ${c.s}`, go: sel(set, n, 'crash'), text: `<b>${c.t}.</b> ${c.left}` },
+      { it: 'pl', kick: `Crash ${n} · Recovery`, go: sel(set, n, 'after'), text: c.rec },
+      { it: 'pl', kind: 'rule', go: sel(set, n, 'broken'), text: `<b>${c.rule}</b> ${c.broken}` },
+    ];
+  });
+  B('crawler-plug', [{ it: 'intro' }, ...crashBeats('plugA', 0, 4), { it: 'recap' }]);
+  B('crawler-restart', [{ it: 'intro' }, ...crashBeats('plugB', 4, 8), { it: 'recap' }]);
+
+  // a failure that needs more words than one beat holds takes a second; its rule closes the last
+  B('crawler-break', [
+    { it: 'intro' },
+    ...FAILS.flatMap((f, i) => {
+      const rule = `<p class="bp-rl"><b>Rule</b> ${f.r}</p>`;
+      return f.w2 ? [
+        { it: 'br', id: `crawler-break-${f.id}`, kick: `${i + 1} · ${f.t}`, go: sel('brk', f.id), text: `<p>${f.w}</p>` },
+        { it: 'br', kick: `${i + 1} · ${f.w2[0]}`, go: sel('brk', f.id), text: `<p>${f.w2[1]}</p>${rule}` },
+      ] : [{ it: 'br', id: `crawler-break-${f.id}`, kick: `${i + 1} · ${f.t}`, go: sel('brk', f.id), text: `<p>${f.w}</p>${rule}` }];
+    }),
+    { it: 'recap' },
+  ]);
+
+  B('crawler-summary', [
+    { it: 'intro' },
+    { it: 'cards', text: 'Each card is one building block, in a sentence you can build from. The line under it names the later systems that use it again.' },
+    { it: 'adds', text: 'A real crawler adds much that these lessons leave out. None of it changes the rules you have met.' },
+    { it: 'src', text: 'Every claim in these lessons comes from one of these sources, or is marked as our reconstruction where it is made.' },
+    ...nextBeat('crawler'),
+  ]);
+}
+
 Book.register({
   id: 'crawler', n: 2, title: 'A crawler schedules hosts, not URLs',
-  // One lesson per plate, numbered as the plates are; the site plan is the overview, lesson 0.
-  sections: [
-    { id: 'crawler-plan', label: 'Overview' }, { id: 'crawler-contract', label: 'The contract' },
-    { id: 'crawler-numbers', label: 'The numbers' }, { id: 'crawler-frontier', label: 'Frontier' },
-    { id: 'crawler-hosts', label: 'Hosts' }, { id: 'crawler-seen', label: 'Seen URLs' },
-    { id: 'crawler-dupes', label: 'Duplicates' }, { id: 'crawler-store', label: 'Page store' },
-    { id: 'crawler-split', label: 'Many machines' }, { id: 'crawler-flow', label: 'Backpressure' },
-    { id: 'crawler-plug', label: 'Pull the plug' }, { id: 'crawler-break', label: 'Break a part' },
-    { id: 'crawler-summary', label: 'What you can build' },
-  ],
-  parts: [
-    ['The whole system', ['crawler-plan', 'crawler-contract', 'crawler-numbers']],
-    ['One URL, step by step', ['crawler-frontier', 'crawler-hosts', 'crawler-seen', 'crawler-dupes', 'crawler-store']],
-    ['Many machines', ['crawler-split', 'crawler-flow']],
-    ['When things go wrong', ['crawler-plug', 'crawler-break']],
-    ['Wrap-up', ['crawler-summary']],
-  ],
+  sections: SECTIONS,
+  parts: PARTS,
   mount(root) {
     root.innerHTML = HTML;
     const run = [sitePlan, contract, numbers, frontier, frQueues, hostSeq, robots, normalizer, bloom, simhashFig, warc,
-      ring, whyHost, flow, plug, breakIt, cards, hashHook];
+      ring, whyHost, flow, plug, breakIt, cards, lessonBeats];
     for (const f of run) {
       try { f(root); } catch (err) { console.error('figure failed:', f.name, err); }
     }
